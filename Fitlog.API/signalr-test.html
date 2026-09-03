@@ -1,0 +1,180 @@
+﻿<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>FitLog - SignalR Test</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            max-width: 700px;
+            margin: 40px auto;
+            padding: 0 20px;
+            background: #0f1117;
+            color: #e5e7eb;
+        }
+
+        h1 {
+            font-size: 20px;
+        }
+
+        textarea, input, button {
+            width: 100%;
+            padding: 10px;
+            margin: 6px 0;
+            box-sizing: border-box;
+            border-radius: 6px;
+            border: 1px solid #333;
+            background: #1a1d27;
+            color: #e5e7eb;
+            font-size: 14px;
+        }
+
+        button {
+            background: #4f7cff;
+            border: none;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+            button:hover {
+                background: #3d63e0;
+            }
+
+            button:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+
+        #status {
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 13px;
+            margin: 10px 0;
+        }
+
+        .disconnected {
+            background: #3a1a1a;
+            color: #ff8080;
+        }
+
+        .connected {
+            background: #1a3a1a;
+            color: #80ff80;
+        }
+
+        #log {
+            background: #12141c;
+            border: 1px solid #333;
+            border-radius: 6px;
+            padding: 12px;
+            height: 300px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 13px;
+            white-space: pre-wrap;
+        }
+
+        .entry {
+            margin-bottom: 8px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #222;
+        }
+
+            .entry .time {
+                color: #6b7280;
+            }
+    </style>
+</head>
+<body>
+
+    <h1>FitLog — SignalR Bildirim Testi</h1>
+
+    <label>API adresi (Swagger'da gördüğün https portu):</label>
+    <input id="apiUrl" value="https://localhost:7203" />
+
+    <label>JWT Access Token (Login'den aldığın, "Bearer " OLMADAN sadece token):</label>
+<textarea id="token" rows="3" placeholder="eyJhbGciOi..."></textarea>
+
+    <button id="connectBtn" onclick="connect()">Bağlan</button>
+    <button id="disconnectBtn" onclick="disconnect()" disabled>Bağlantıyı Kes</button>
+
+    <div id="status" class="disconnected">Bağlı değil</div>
+
+    <h3>Gelen Bildirimler</h3>
+    <div id="log"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+    <script>
+let connection = null;
+
+function log(text) {
+const entry = document.createElement('div');
+entry.className = 'entry';
+const time = new Date().toLocaleTimeString('tr-TR');
+entry.innerHTML = `<span class="time">[${time}]</span> ${text}`;
+document.getElementById('log').prepend(entry);
+}
+
+function setStatus(connected) {
+const el = document.getElementById('status');
+el.className = connected ? 'connected' : 'disconnected';
+el.textContent = connected ? 'Bağlı ✓' : 'Bağlı değil';
+document.getElementById('connectBtn').disabled = connected;
+document.getElementById('disconnectBtn').disabled = !connected;
+}
+
+async function connect() {
+const apiUrl = document.getElementById('apiUrl').value.trim();
+const token = document.getElementById('token').value.trim();
+
+if (!token) {
+alert('Önce bir JWT token yapıştırman lazım (Swagger\'da Login yaptığında dönen accessToken).');
+return;
+}
+
+connection = new signalR.HubConnectionBuilder()
+.withUrl(`${apiUrl}/hubs/notifications`, {
+accessTokenFactory: () => token
+})
+.withAutomaticReconnect()
+.build();
+
+connection.on('ReceiveNotification', (data) => {
+log(`<strong>${data.type}</strong>: ${data.message}`);
+});
+
+connection.onreconnecting(() => {
+log('Bağlantı koptu, yeniden bağlanmaya çalışılıyor...');
+setStatus(false);
+});
+
+connection.onreconnected(() => {
+log('Yeniden bağlanıldı.');
+setStatus(true);
+});
+
+connection.onclose(() => {
+log('Bağlantı kapandı.');
+setStatus(false);
+});
+
+try {
+await connection.start();
+log('Hub\'a bağlanıldı, bildirimler dinleniyor...');
+setStatus(true);
+} catch (err) {
+log('Bağlantı hatası: ' + err.message);
+console.error(err);
+}
+}
+
+async function disconnect() {
+if (connection) {
+await connection.stop();
+setStatus(false);
+}
+}
+    </script>
+
+</body>
+</html>

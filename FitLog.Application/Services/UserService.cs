@@ -1,0 +1,412 @@
+﻿using AutoMapper;
+using FitLog.Application.DTOs.User;
+using FitLog.Application.Interfaces;
+using FitLog.Domain.Entities;
+using FitLog.Domain.Enums;
+using FitLog.Domain.Exceptions;
+using FitLog.Domain.Interfaces;
+using Org.BouncyCastle.Asn1.Ocsp;
+using System.ComponentModel;
+
+namespace FitLog.Application.Services;
+
+public class UserService : IUserService
+{
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly IMapper _mapper;
+    private readonly IFileService _fileService;
+    private readonly IBlockService _blockService;
+
+    public UserService(IUnitOfWork unitOfWork, IMapper mapper, IFileService fileService, IBlockService blockService)
+    {
+        _unitOfWork = unitOfWork;
+        _mapper = mapper;
+        _fileService = fileService;
+        _blockService = blockService;
+    }
+
+
+    public async Task CompleteOnboardingAsync(string userId, CompleteOnboardingDto dto)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId );
+        if (user == null)
+            throw new NotFoundException("User", userId);
+
+
+        user.PreferredWorkoutTypes = string.Join(",", dto.PreferredWorkoutTypes.Select(t => (int)t));
+        user.FitnessGoal = dto.FitnessGoal;
+        user.City = dto.City;
+        user.HasCompletedOnboarding = true;
+
+        _unitOfWork.Users.Update(user);
+        await _unitOfWork.SaveChangesAsync();
+    }
+
+    public async Task<UserProfileDto> GetProfileAsync(string userId, string? requestingUserId = null)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new NotFoundException("User", userId);
+
+
+        bool isOwnProfileCheck = requestingUserId == userId;
+        if (!isOwnProfileCheck && requestingUserId != null)
+        {
+            var isBlocked = await _blockService.IsBlockedAsync(requestingUserId, userId);
+            if (isBlocked)
+                throw new UnauthorizedActionException("Bu profili görüntüleyemezsiniz.");
+        }
+
+        await EnsurePremiumStatusAsync(user);
+
+        var dto = _mapper.Map<UserProfileDto>(user);
+        dto.StatsVisibility = user.StatsVisibility.ToString();
+
+        var allFollows = await _unitOfWork.Follows.GetAllAsync();
+        dto.FollowerCount = allFollows.Count(f => f.FollowingId == userId && f.IsAccepted);
+        dto.FollowingCount = allFollows.Count(f => f.FollowerId == userId && f.IsAccepted);
+
+        var userWorkouts = await _unitOfWork.Workouts.GetByUserIdAsync(userId);
+        dto.TotalWorkouts = userWorkouts.Count();
+
+
+        bool isOwnProfile = requestingUserId == userId;
+
+        bool isAcceptedFollower = false;
+        if (requestingUserId != null && !isOwnProfile)
+        {
+            var follow = allFollows.FirstOrDefault(f => f.FollowerId == requestingUserId && f.FollowingId == userId);
+
+            dto.FollowStatus = follow == null ? "none" : (follow.IsAccepted ? "accepted" : "pending");
+            isAcceptedFollower = follow?.IsAccepted == true;
+        }
+        else if (isOwnProfile)
+        {
+            dto.FollowStatus = "self";
+        }
+
+
+        if (user.IsPrivate && !isOwnProfile && !isAcceptedFollower)
+        {
+            dto.Bio = null;
+        }
+
+        if (isOwnProfile)
+        {
+            dto.CanViewStats = true;
+        }
+        else if (user.StatsVisibility == Domain.Enums.StatsVisibility.Public)
+        {
+            dto.CanViewStats = true;
+        }
+        else if (user.StatsVisibility == Domain.Enums.StatsVisibility.FollowersOnly)
+        {
+            dto.CanViewStats = isAcceptedFollower;
+        }
+        else
+        {
+            dto.CanViewStats = false;
+        }
+
+        return dto;
+    }
+
+
+
+    public async Task<IEnumerable<LeaderboardEntryDto>> GetStreakLeaderboardAsync()
+    {
+        var allUsers = await _unitOfWork.Users.GetAllAsync();
+        var eligibleUsers = allUsers.Where(u=>u.ShowOnLeaderboard && u.CurrentStreak > 0);
+
+        var ranked = eligibleUsers
+            .OrderByDescending(u=>u.CurrentStreak)
+            .Select((u,Index)=> new LeaderboardEntryDto
+            {
+                Rank = Index+1,
+                UserId = u.Id,
+                Username = u.Username,
+                ProfilePhotoUrl = u.ProfilePhotoUrl,
+                Value = u.CurrentStreak
+            })
+            .Take(50) .ToList();
+
+        return ranked;
+    }
+
+    public async Task<IEnumerable<LeaderboardEntryDto>> GetWeeklyDistanceLeaderboardAsync()
+    {
+        var cutoffDate = DateTime.UtcNow.Date.AddDays(-6); // son 7 gün (bugün dahil), takvim haftasına bağlı değil
+
+        var allUsers = await _unitOfWork.Users.GetAllAsync();
+        var eligibleUsers = allUsers.Where(u => u.ShowOnLeaderboard);
+
+        var results = new List<LeaderboardEntryDto>();
+
+        foreach (var user in eligibleUsers)
+        {
+            var workouts = await _unitOfWork.Workouts.GetByUserIdAsync(user.Id);
+            var weeklyDistance = workouts
+            .Where(w => w.CreatedAt.Date >= cutoffDate)
+            .Sum(w => w.Distance ?? 0);
+
+            if (weeklyDistance > 0)
+            {
+                results.Add(new LeaderboardEntryDto
+                {
+                    UserId = user.Id,
+                    Username = user.Username,
+                    ProfilePhotoUrl = user.ProfilePhotoUrl,
+                    Value = weeklyDistance
+                });
+            }
+        }
+        var ranked = results.OrderByDescending(r => r.Value).ToList();
+        for (int i = 0; i < ranked.Count; i++)
+            ranked[i].Rank = i + 1;
+
+        return ranked.Take(50);
+    }
+
+
+    public async Task<WeeklySummaryDto> GetWeeklySummaryAsync(string userId)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if(user == null)
+        {
+            throw new NotFoundException("User",userId);
+        }
+        var today = DateTime.UtcNow.Date;
+        var weekStart = today.AddDays(-(int)today.DayOfWeek + (int)DayOfWeek.Monday);
+        if (today.DayOfWeek == DayOfWeek.Sunday)
+            weekStart = weekStart.AddDays(-7);
+
+
+        var weekEnd = weekStart.AddDays(7);
+
+        var allWorkouts = await _unitOfWork.Workouts.GetByUserIdAsync(userId);
+        var weeklyWorkouts = allWorkouts
+            .Where(w=>w.CreatedAt.Date >= weekStart && w.CreatedAt.Date < weekEnd)
+            .ToList();
+
+
+        return new WeeklySummaryDto
+        {
+            TotalWorkouts = weeklyWorkouts.Count,
+            TotalDistance = weeklyWorkouts.Sum(w => w.Distance ?? 0),
+            TotalDuration = TimeSpan.FromTicks(weeklyWorkouts.Sum(w => (w.Duration ?? TimeSpan.Zero).Ticks)),
+            CurrentStreak = user.CurrentStreak,
+            WeekStart = weekStart,
+            WeekEnd = weekEnd.AddDays(-1)
+        };
+    }
+
+    public async Task<IEnumerable<WorkoutPartnerDto>> GetWorkoutPartnerSuggestionsAsync(string userId)
+    {
+        var currentUser = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (currentUser == null)
+            throw new NotFoundException("User", userId);
+
+        var myTypes = ParsePreferredTypes(currentUser.PreferredWorkoutTypes);
+
+        var allUsers = await _unitOfWork.Users.GetAllAsync();
+        var followingIds = await _unitOfWork.Follows.GetFollowingIdsAsync(userId);
+
+        var candidates = allUsers.Where(u =>
+        u.Id != userId &&
+        !followingIds.Contains(u.Id) &&
+        !string.IsNullOrEmpty(u.City) &&
+        u.City.Equals(currentUser.City, StringComparison.OrdinalIgnoreCase));
+
+        var results = new List<WorkoutPartnerDto>();
+
+        foreach (var candidate in candidates)
+        {
+            var theirTypes = ParsePreferredTypes(candidate.PreferredWorkoutTypes);
+            var matchScore = myTypes.Intersect(theirTypes).Count();
+
+            if (matchScore > 0)
+            {
+                results.Add(new WorkoutPartnerDto
+                {
+                    UserId = candidate.Id,
+                    Username = candidate.Username,
+                    ProfilePhotoUrl = candidate.ProfilePhotoUrl,
+                    City = candidate.City,
+                    MatchScore = matchScore
+                });
+            }
+        }
+
+        return results.OrderByDescending(r => r.MatchScore).Take(20);
+    }
+
+    private static List<int> ParsePreferredTypes(string? typesString)
+    {
+        if (string.IsNullOrEmpty(typesString))
+            return new List<int>();
+
+        return typesString.Split(',', StringSplitOptions.RemoveEmptyEntries)
+        .Select(int.Parse)
+        .ToList();
+    }
+    private async Task EnsurePremiumStatusAsync(User user)
+    {
+        if (user.IsPremium && user.PremiumExpiresAt.HasValue && user.PremiumExpiresAt.Value < DateTime.UtcNow)
+        {
+            user.IsPremium = false;
+            _unitOfWork.Users.Update(user);
+            await _unitOfWork.SaveChangesAsync();
+        }
+    }
+
+
+
+    public async Task<bool> HasCompletedOnboardingAsync(string userId)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new NotFoundException("User", userId);
+
+        return user.HasCompletedOnboarding;
+    }
+
+    public async Task<IEnumerable<UserProfileDto>> SearchUsersAsync(string query)
+    {
+        var users = await _unitOfWork.Users.GetAllAsync();
+        var filtered = users.Where(u=>u.Username.Contains(query,StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var allFollows = await _unitOfWork.Follows.GetAllAsync();
+        var results = _mapper.Map<List<UserProfileDto>>(filtered);
+
+        for(int i = 0;i< filtered.Count; i++)
+        {
+            results[i].FollowerCount = allFollows.Count(f => f.FollowingId == filtered[i].Id && f.IsAccepted);
+            results[i].FollowingCount = allFollows.Count(f => f.FollowerId == filtered[i].Id && f.IsAccepted);
+        }
+        return results;
+    }
+
+    public async Task UpdateLeaderboardVisibilityAsync(string userId, bool showOnLeaderboard)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null) 
+            throw new NotFoundException("User",userId);
+
+        user.ShowOnLeaderboard = showOnLeaderboard;
+        _unitOfWork.Users.Update(user);
+        await _unitOfWork.SaveChangesAsync();
+    }
+
+    public async Task UpdatePrivacyAsync(string userId, bool isPrivate)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new NotFoundException("User", userId);
+
+        user.IsPrivate = isPrivate;
+        _unitOfWork.Users.Update(user);
+        await _unitOfWork.SaveChangesAsync();   
+    }
+
+    public async Task<UserProfileDto> UpdateProfileAsync(string userId, UpdateProfileDto dto)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+        {
+            throw new NotFoundException("User", userId);
+        }
+
+        if (dto.Bio != null)
+        {
+            user.Bio = dto.Bio;
+        }
+
+        if (dto.City != null)
+        {
+            user.City = dto.City;
+        }
+
+        if (dto.ProfilePhoto != null)
+        {
+            if (!string.IsNullOrEmpty(user.ProfilePhotoUrl))
+                _fileService.DeleteFile(user.ProfilePhotoUrl);
+
+            user.ProfilePhotoUrl = await _fileService.SaveFileAsync(dto.ProfilePhoto, "profiles");
+        }
+
+        if (dto.CoverPhoto != null)
+        {
+            if (!string.IsNullOrEmpty(user.CoverPhotoUrl))
+                _fileService.DeleteFile(user.CoverPhotoUrl);
+
+            user.CoverPhotoUrl = await _fileService.SaveFileAsync(dto.CoverPhoto, "covers");
+        }
+
+        _unitOfWork.Users.Update(user);
+        await _unitOfWork.SaveChangesAsync();
+
+        return _mapper.Map<UserProfileDto>(user);
+    }
+
+
+
+    public async Task UpdateStatsVisibilityAsync(string userId, string visibility)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new NotFoundException("User", userId);
+
+        if (!Enum.TryParse<StatsVisibility>(visibility, true, out var parsedVisibility))
+            throw new ValidationException("Geçersiz görünürlük değeri.");
+
+
+        user.StatsVisibility= parsedVisibility;
+        _unitOfWork.Users.Update(user);
+        await _unitOfWork.SaveChangesAsync();
+    }
+    private static readonly HashSet<string> ValidCoverThemes = new()
+{
+"sunset", "ocean", "royal", "emerald-gold", "midnight"
+};
+
+    public async Task SetPremiumAsync(string userId, bool isPremium)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new NotFoundException("User", userId);
+
+        user.IsPremium = isPremium;
+        user.PremiumSince = isPremium ? (user.PremiumSince ?? DateTime.UtcNow) : null;
+        user.PremiumExpiresAt = null; // manuel/test anahtarı süresiz sayılır
+
+        _unitOfWork.Users.Update(user);
+        await _unitOfWork.SaveChangesAsync();
+    }
+
+
+
+
+
+    public async Task SetCoverThemeAsync(string userId, string theme)
+    {
+        var user = await _unitOfWork.Users.GetByIdAsync(userId);
+        if (user == null)
+            throw new NotFoundException("User", userId);
+
+        if (!user.IsPremium)
+            throw new UnauthorizedActionException("Bu özellik sadece Premium üyeler için geçerlidir.");
+
+        if (!ValidCoverThemes.Contains(theme))
+            throw new ValidationException("Geçersiz kapak teması.");
+
+        user.CoverPhotoUrl = $"gradient:{theme}";
+        _unitOfWork.Users.Update(user);
+        await _unitOfWork.SaveChangesAsync();
+    }
+
+
+
+
+
+
+}

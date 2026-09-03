@@ -1,0 +1,264 @@
+﻿<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>FitLog - Chat Test</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            max-width: 700px;
+            margin: 40px auto;
+            padding: 0 20px;
+            background: #0f1117;
+            color: #e5e7eb;
+        }
+
+        h1 {
+            font-size: 20px;
+        }
+
+        label {
+            font-size: 13px;
+            color: #9ca3af;
+        }
+
+        textarea, input, button {
+            width: 100%;
+            padding: 10px;
+            margin: 6px 0;
+            box-sizing: border-box;
+            border-radius: 6px;
+            border: 1px solid #333;
+            background: #1a1d27;
+            color: #e5e7eb;
+            font-size: 14px;
+        }
+
+        button {
+            background: #4f7cff;
+            border: none;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+            button:hover {
+                background: #3d63e0;
+            }
+
+            button:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+
+        #status {
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 13px;
+            margin: 10px 0;
+        }
+
+        .disconnected {
+            background: #3a1a1a;
+            color: #ff8080;
+        }
+
+        .connected {
+            background: #1a3a1a;
+            color: #80ff80;
+        }
+
+        #log {
+            background: #12141c;
+            border: 1px solid #333;
+            border-radius: 6px;
+            padding: 12px;
+            height: 250px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 13px;
+            white-space: pre-wrap;
+            margin-bottom: 20px;
+        }
+
+        .entry {
+            margin-bottom: 8px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #222;
+        }
+
+            .entry .time {
+                color: #6b7280;
+            }
+
+            .entry.mine {
+                color: #80c8ff;
+            }
+
+        .row {
+            display: flex;
+            gap: 8px;
+        }
+
+            .row input {
+                flex: 1;
+            }
+
+            .row button {
+                width: auto;
+                padding: 10px 20px;
+            }
+
+        #typingIndicator {
+            font-size: 12px;
+            color: #f59e0b;
+            min-height: 18px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>FitLog — Chat Testi</h1>
+
+    <label>API adresi:</label>
+    <input id="apiUrl" value="http://localhost:5292" />
+
+    <label>JWT Access Token (sadece token, "Bearer" yazma):</label>
+<textarea id="token" rows="3" placeholder="eyJhbGciOi..."></textarea>
+
+    <label>Karşı tarafın User Id'si (mesaj göndereceğin kişi):</label>
+    <input id="receiverId" placeholder="örn. gjctqmfps3xkltq717okcat9" />
+
+    <div class="row">
+        <button id="connectBtn" onclick="connect()">Bağlan</button>
+        <button id="disconnectBtn" onclick="disconnect()" disabled>Bağlantıyı Kes</button>
+    </div>
+
+    <div id="status" class="disconnected">Bağlı değil</div>
+
+    <h3>Sohbet</h3>
+    <div id="log"></div>
+    <div id="typingIndicator"></div>
+
+    <div class="row">
+        <input id="messageInput" placeholder="Mesajını yaz..." oninput="onTyping()" onkeydown="if(event.key==='Enter') sendMessage()" />
+        <button onclick="sendMessage()">Gönder</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+    <script>
+let connection = null;
+let typingTimeout = null;
+
+function log(text, mine = false) {
+const entry = document.createElement('div');
+entry.className = 'entry' + (mine ? ' mine' : '');
+const time = new Date().toLocaleTimeString('tr-TR');
+entry.innerHTML = `<span class="time">[${time}]</span> ${text}`;
+document.getElementById('log').prepend(entry);
+}
+
+function setStatus(connected) {
+const el = document.getElementById('status');
+el.className = connected ? 'connected' : 'disconnected';
+el.textContent = connected ? 'Bağlı ✓' : 'Bağlı değil';
+document.getElementById('connectBtn').disabled = connected;
+document.getElementById('disconnectBtn').disabled = !connected;
+}
+
+async function connect() {
+const apiUrl = document.getElementById('apiUrl').value.trim();
+const token = document.getElementById('token').value.trim();
+
+if (!token) {
+alert('Önce bir JWT token yapıştırman lazım.');
+return;
+}
+
+connection = new signalR.HubConnectionBuilder()
+.withUrl(`${apiUrl}/hubs/chat`, {
+accessTokenFactory: () => token
+})
+.withAutomaticReconnect()
+.build();
+
+connection.on('ReceiveMessage', (message) => {
+log(`<strong>${message.senderUsername}</strong>: ${message.content || '[medya]'}`, false);
+});
+
+connection.on('UserOnline', (userId) => {
+log(`🟢 Kullanıcı çevrimiçi oldu: ${userId}`);
+});
+
+connection.on('UserOffline', (userId) => {
+log(`⚪ Kullanıcı çevrimdışı oldu: ${userId}`);
+});
+
+connection.on('UserTyping', (userId) => {
+document.getElementById('typingIndicator').textContent = `${userId} yazıyor...`;
+});
+
+connection.on('UserStoppedTyping', (userId) => {
+document.getElementById('typingIndicator').textContent = '';
+});
+
+connection.onclose(() => {
+log('Bağlantı kapandı.');
+setStatus(false);
+});
+
+try {
+await connection.start();
+log('ChatHub\'a bağlanıldı.');
+setStatus(true);
+} catch (err) {
+log('Bağlantı hatası: ' + err.message);
+console.error(err);
+}
+}
+
+async function disconnect() {
+if (connection) {
+await connection.stop();
+setStatus(false);
+}
+}
+
+async function sendMessage() {
+const input = document.getElementById('messageInput');
+const receiverId = document.getElementById('receiverId').value.trim();
+const content = input.value.trim();
+
+if (!connection || connection.state !== 'Connected') {
+alert('Önce bağlanmalısın.');
+return;
+}
+if (!receiverId) {
+alert('Karşı tarafın User Id\'sini girmelisin.');
+return;
+}
+if (!content) return;
+
+try {
+await connection.invoke('SendMessage', receiverId, content);
+log(`Sen: ${content}`, true);
+input.value = '';
+} catch (err) {
+log('Gönderme hatası: ' + err.message);
+}
+}
+
+function onTyping() {
+const receiverId = document.getElementById('receiverId').value.trim();
+if (!connection || connection.state !== 'Connected' || !receiverId) return;
+
+connection.invoke('Typing', receiverId);
+
+clearTimeout(typingTimeout);
+typingTimeout = setTimeout(() => {
+connection.invoke('StopTyping', receiverId);
+}, 1500);
+}
+    </script>
+
+</body>
+</html>
