@@ -80,6 +80,13 @@ public class DevSeedService : IDevSeedService
         var workouts = await CreateWorkoutsAsync(users);
         counts["Antrenmanlar"] = workouts.Count;
 
+        // Haftalık Gelişim ve İstikrar Skoru (AHP+TOPSIS) kriterlerinin anlamlı ve
+        // birbirinden farklı değerlerle dolu görünmesi için, kullanıcıların bir
+        // kısmına bilinçli olarak "bu hafta" ve "geçen hafta" antrenmanları ekliyoruz.
+        var scoreDemoWorkouts = await EnsureRecentActivityForScoreDemoAsync(users);
+        workouts.AddRange(scoreDemoWorkouts);
+        counts["Gelişim Skoru İçin Güncel Antrenman"] = scoreDemoWorkouts.Count;
+
         var (likeCount, commentCount) = await CreateLikesAndCommentsAsync(users, workouts);
         counts["Beğeniler"] = likeCount;
         counts["Yorumlar"] = commentCount;
@@ -181,8 +188,6 @@ public class DevSeedService : IDevSeedService
                 LastWorkoutDate = DateTime.UtcNow.AddDays(-_rng.Next(0, 3))
             };
 
-            // "elit" kullanıcıları işaretlemek için geçici olarak Bio'ya değil, ayrı bir bayrağa ihtiyacımız yok;
-            // CreateWorkoutsAsync içinde rastgele %18 oranıyla tekrar seçilecek.
             await _unitOfWork.Users.AddAsync(user);
             users.Add(user);
         }
@@ -280,7 +285,9 @@ public class DevSeedService : IDevSeedService
                         workout.Duration = TimeSpan.FromMinutes(_rng.Next(20, 90));
                         if (_rng.NextDouble() < 0.25)
                         {
-                            workout.RouteCoordinates = BuildFakeRoute();
+                            var (route, elevationGain) = BuildFakeRouteWithElevation();
+                            workout.RouteCoordinates = route;
+                            workout.ElevationGainMeters = elevationGain;
                         }
                         break;
                     case WorkoutType.Weightlifting:
@@ -327,18 +334,164 @@ public class DevSeedService : IDevSeedService
         return workouts;
     }
 
-    private string BuildFakeRoute()
+    // ---------------------------------------------------------------
+    // GELİŞİM SKORU (AHP+TOPSIS) İÇİN GÜNCEL AKTİVİTE
+    // ---------------------------------------------------------------
+    // Yukarıdaki CreateWorkoutsAsync, antrenmanları son 30 güne rastgele dağıtır;
+    // bu dağılım "bu hafta" / "geçen hafta" kıyaslamasını anlamlı kılacak şekilde
+    // kontrollü değildir. Bu metod, Liderlik Tablosu'ndaki "Gelişim Skoru" sekmesinin
+    // gerçekten dolu ve birbirinden farklı değerlerle görünmesi için, seçili
+    // kullanıcılara bilinçli olarak son 7 gün + önceki 7 gün için antrenman ekler;
+    // her kullanıcıya rastgele bir eğilim (hızlanıyor / yavaşlıyor / sabit) atanır.
+    private async Task<List<Workout>> EnsureRecentActivityForScoreDemoAsync(List<User> users)
+    {
+        var newWorkouts = new List<Workout>();
+        var today = DateTime.UtcNow.Date;
+        var demoCandidates = users.OrderBy(_ => _rng.Next()).Take(28).ToList();
+
+        foreach (var user in demoCandidates)
+        {
+            var trend = _rng.NextDouble();
+            bool isImproving = trend < 0.4;
+            bool isDeclining = !isImproving && trend < 0.8;
+            double basePaceMinPerKm = 5.0 + _rng.NextDouble() * 3.0;
+
+            // --- BU HAFTA (son 0-6 gün) ---
+            var activeDaysThisWeek = _rng.Next(2, 6);
+            var usedDaysThisWeek = Enumerable.Range(0, 7).OrderBy(_ => _rng.Next()).Take(activeDaysThisWeek).ToList();
+
+            foreach (var dayOffset in usedDaysThisWeek)
+            {
+                var createdAt = today.AddDays(-dayOffset).AddHours(_rng.Next(6, 21));
+                var useCardio = _rng.NextDouble() < 0.75;
+
+                if (useCardio)
+                {
+                    var isCycling = _rng.NextDouble() < 0.3;
+                    var distance = Math.Round(3 + _rng.NextDouble() * 12, 1);
+                    var pace = isImproving ? basePaceMinPerKm - 0.3 - _rng.NextDouble() * 0.5
+                             : isDeclining ? basePaceMinPerKm + 0.3 + _rng.NextDouble() * 0.5
+                             : basePaceMinPerKm + (_rng.NextDouble() - 0.5) * 0.1;
+                    pace = Math.Max(3.0, pace);
+
+                    var workout = new Workout
+                    {
+                        UserId = user.Id,
+                        Type = isCycling ? WorkoutType.Cycling : WorkoutType.Running,
+                        Description = isCycling
+                            ? CyclingDescriptions[_rng.Next(CyclingDescriptions.Length)]
+                            : RunningDescriptions[_rng.Next(RunningDescriptions.Length)],
+                        Distance = distance,
+                        Duration = TimeSpan.FromMinutes(pace * distance),
+                        CreatedAt = createdAt
+                    };
+
+                    if (_rng.NextDouble() < 0.35)
+                    {
+                        var (route, elevationGain) = BuildFakeRouteWithElevation();
+                        workout.RouteCoordinates = route;
+                        workout.ElevationGainMeters = elevationGain;
+                    }
+
+                    if (_rng.NextDouble() < 0.5)
+                        workout.PhotoUrl = $"https://picsum.photos/seed/{user.Username}score{dayOffset}/800/600";
+
+                    await _unitOfWork.Workouts.AddAsync(workout);
+                    newWorkouts.Add(workout);
+                }
+                else
+                {
+                    // branş çeşitliliği kriterini (C5) beslemek için ara sıra farklı bir spor dalı
+                    var type = new[] { WorkoutType.Weightlifting, WorkoutType.Swimming, WorkoutType.Yoga }[_rng.Next(3)];
+                    var workout = new Workout
+                    {
+                        UserId = user.Id,
+                        Type = type,
+                        CreatedAt = createdAt
+                    };
+
+                    switch (type)
+                    {
+                        case WorkoutType.Weightlifting:
+                            workout.Description = LiftingDescriptions[_rng.Next(LiftingDescriptions.Length)];
+                            workout.WeightKg = Math.Round((double)_rng.Next(30, 100), 1);
+                            workout.Reps = _rng.Next(4, 15);
+                            workout.Sets = _rng.Next(3, 6);
+                            break;
+                        case WorkoutType.Swimming:
+                            workout.Description = SwimmingDescriptions[_rng.Next(SwimmingDescriptions.Length)];
+                            workout.DistanceMeters = _rng.Next(500, 2500);
+                            workout.Duration = TimeSpan.FromMinutes(_rng.Next(20, 60));
+                            break;
+                        default:
+                            workout.Description = YogaDescriptions[_rng.Next(YogaDescriptions.Length)];
+                            workout.Duration = TimeSpan.FromMinutes(_rng.Next(20, 55));
+                            workout.FocusArea = new[] { "Esneklik", "Güç", "Denge", "Nefes / Meditasyon", "Genel" }[_rng.Next(5)];
+                            break;
+                    }
+
+                    await _unitOfWork.Workouts.AddAsync(workout);
+                    newWorkouts.Add(workout);
+                }
+            }
+
+            // --- GEÇEN HAFTA (7-13 gün önce) — tempo kıyaslaması (C3) için referans ---
+            var activeDaysLastWeek = _rng.Next(1, 4);
+            var usedDaysLastWeek = Enumerable.Range(7, 7).OrderBy(_ => _rng.Next()).Take(activeDaysLastWeek).ToList();
+
+            foreach (var dayOffset in usedDaysLastWeek)
+            {
+                var createdAt = today.AddDays(-dayOffset).AddHours(_rng.Next(6, 21));
+                var isCycling = _rng.NextDouble() < 0.3;
+                var distance = Math.Round(3 + _rng.NextDouble() * 12, 1);
+                var pace = Math.Max(3.0, basePaceMinPerKm + (_rng.NextDouble() - 0.5) * 0.3);
+
+                var workout = new Workout
+                {
+                    UserId = user.Id,
+                    Type = isCycling ? WorkoutType.Cycling : WorkoutType.Running,
+                    Description = isCycling
+                        ? CyclingDescriptions[_rng.Next(CyclingDescriptions.Length)]
+                        : RunningDescriptions[_rng.Next(RunningDescriptions.Length)],
+                    Distance = distance,
+                    Duration = TimeSpan.FromMinutes(pace * distance),
+                    CreatedAt = createdAt
+                };
+
+                await _unitOfWork.Workouts.AddAsync(workout);
+                newWorkouts.Add(workout);
+            }
+        }
+
+        await _unitOfWork.SaveChangesAsync();
+        return newWorkouts;
+    }
+
+    // Enlem/boylam ile birlikte yükseklik (irtifa) verisi de taşıyan sahte bir GPX
+    // rotası üretir; ardışık noktalar arasındaki pozitif yükseklik farkları toplanarak
+    // gerçekçi bir kümülatif tırmanış (ElevationGainMeters) değeri hesaplanır.
+    private (string route, double elevationGain) BuildFakeRouteWithElevation()
     {
         double baseLat = 41.0 + _rng.NextDouble() * 0.05;
         double baseLng = 28.9 + _rng.NextDouble() * 0.05;
+        double elevation = 50 + _rng.NextDouble() * 100;
+        double totalGain = 0;
+
         var points = new List<string>();
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 10; i++)
         {
             var lat = baseLat + (i * 0.002) + (_rng.NextDouble() * 0.001);
             var lng = baseLng + (i * 0.002) + (_rng.NextDouble() * 0.001);
-            points.Add($"{{\"Lat\":{lat.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"Lng\":{lng.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}");
+
+            var elevationDelta = (_rng.NextDouble() - 0.35) * 8;
+            elevation = Math.Max(0, elevation + elevationDelta);
+            if (elevationDelta > 1.0) totalGain += elevationDelta;
+
+            points.Add($"{{\"Lat\":{lat.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"Lng\":{lng.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"Elevation\":{elevation.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)}}}");
         }
-        return "[" + string.Join(",", points) + "]";
+
+        var route = "[" + string.Join(",", points) + "]";
+        return (route, Math.Round(totalGain, 1));
     }
 
     // ---------------------------------------------------------------
@@ -726,14 +879,12 @@ public class DevSeedService : IDevSeedService
 
     private async Task<int> EnsureWorkoutPartnersForTargetAsync(User target, List<User> pool)
     {
-        // Hedefin şehri yoksa, eşleşme yapılabilsin diye rastgele bir şehir ata
         if (string.IsNullOrWhiteSpace(target.City))
         {
             target.City = Cities[_rng.Next(Cities.Length)];
             _unitOfWork.Users.Update(target);
         }
 
-        // Hedefin spor tercihi yoksa, eşleşme yapılabilsin diye rastgele birkaç tercih ata
         var targetTypes = ParsePreferredTypes(target.PreferredWorkoutTypes);
         if (targetTypes.Count == 0)
         {
@@ -750,10 +901,8 @@ public class DevSeedService : IDevSeedService
         int ensured = 0;
         foreach (var candidate in candidates)
         {
-            // Şehri hedefle eşleştir
             candidate.City = target.City;
 
-            // Spor tercihine, hedefin tercihlerinden en az birini garanti et
             var candidateTypes = ParsePreferredTypes(candidate.PreferredWorkoutTypes);
             var guaranteedType = targetTypes[_rng.Next(targetTypes.Count)];
             if (!candidateTypes.Contains(guaranteedType))
@@ -762,7 +911,6 @@ public class DevSeedService : IDevSeedService
 
             _unitOfWork.Users.Update(candidate);
 
-            // Hedef bu kişiyi zaten takip ediyorsa, önerilerde çıkması için takibi kaldır
             var existingFollow = allFollows.FirstOrDefault(f => f.FollowerId == target.Id && f.FollowingId == candidate.Id);
             if (existingFollow != null)
             {

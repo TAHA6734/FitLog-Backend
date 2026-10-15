@@ -105,6 +105,9 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization();
 builder.Services.AddSignalR();
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<FitLog.Application.Interfaces.ILeaderboardCache, FitLog.API.Services.MemoryLeaderboardCache>();
+builder.Services.AddHostedService<FitLog.API.Services.LeaderboardRefreshWorker>();
 
 var app = builder.Build();
 

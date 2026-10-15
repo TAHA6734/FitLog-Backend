@@ -11,6 +11,7 @@ public interface IUserService
     Task UpdatePrivacyAsync(string userId, bool isPrivate);
     Task<IEnumerable<LeaderboardEntryDto>> GetWeeklyDistanceLeaderboardAsync();
     Task<IEnumerable<LeaderboardEntryDto>> GetStreakLeaderboardAsync();
+    Task<IEnumerable<DevelopmentScoreEntryDto>> GetWeeklyDevelopmentScoreLeaderboardAsync();
     Task UpdateLeaderboardVisibilityAsync(string userId, bool showOnLeaderboard);
     Task CompleteOnboardingAsync(string userId, CompleteOnboardingDto dto);
     Task<bool> HasCompletedOnboardingAsync(string userId);

@@ -934,6 +934,9 @@ namespace FitLog.Infrastructure.Migrations
                     b.Property<TimeSpan?>("Duration")
                         .HasColumnType("time");
 
+                    b.Property<double?>("ElevationGainMeters")
+                        .HasColumnType("float");
+
                     b.Property<string>("FocusArea")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");

@@ -11,16 +11,19 @@ namespace FitLog.API.Controllers;
 public class DevSeedController : ControllerBase
 {
     private readonly IDevSeedService _devSeedService;
+    private readonly ILeaderboardCache _leaderboardCache;
 
-    public DevSeedController(IDevSeedService devSeedService)
+    public DevSeedController(IDevSeedService devSeedService, ILeaderboardCache leaderboardCache)
     {
         _devSeedService = devSeedService;
+        _leaderboardCache = leaderboardCache;
     }
 
     [HttpPost("run")]
     public async Task<IActionResult> Run([FromBody] SeedRequestDto dto)
     {
         var result = await _devSeedService.SeedAsync(dto.TargetUsername);
+        _leaderboardCache.InvalidateAll();   // seed sonrası bayat (boş) sıralama kalmasın
         return Ok(result);
     }
 
@@ -28,6 +31,7 @@ public class DevSeedController : ControllerBase
     public async Task<IActionResult> Clear()
     {
         var result = await _devSeedService.ClearAsync();
+        _leaderboardCache.InvalidateAll();
         return Ok(result);
     }
 }

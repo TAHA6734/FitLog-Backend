@@ -166,7 +166,105 @@ public class UserService : IUserService
 
         return ranked.Take(50);
     }
+    public async Task<IEnumerable<DevelopmentScoreEntryDto>> GetWeeklyDevelopmentScoreLeaderboardAsync()
+    {
+        var today = DateTime.UtcNow.Date;
+        var thisWeekStart = today.AddDays(-6);
+        var lastWeekStart = today.AddDays(-13);
+        var lastWeekEnd = today.AddDays(-7);
 
+        var allUsers = await _unitOfWork.Users.GetAllAsync();
+        var eligibleUsers = allUsers.Where(u => u.ShowOnLeaderboard).ToList();
+
+        var inputs = new List<DevelopmentScoreCalculator.CriteriaInput>();
+        var rawDataByUserId = new Dictionary<string, (double distance, int activeDays, double paceImprovement, double elevation, int variety)>();
+
+        foreach (var user in eligibleUsers)
+        {
+            var workouts = await _unitOfWork.Workouts.GetByUserIdAsync(user.Id);
+
+            var thisWeekWorkouts = workouts
+                .Where(w => w.CreatedAt.Date >= thisWeekStart && w.CreatedAt.Date <= today)
+                .ToList();
+
+            if (!thisWeekWorkouts.Any())
+                continue;
+
+            var lastWeekWorkouts = workouts
+                .Where(w => w.CreatedAt.Date >= lastWeekStart && w.CreatedAt.Date <= lastWeekEnd)
+                .ToList();
+
+            double totalDistance = thisWeekWorkouts.Sum(w => w.Distance ?? 0);
+            int activeDays = thisWeekWorkouts.Select(w => w.CreatedAt.Date).Distinct().Count();
+            double elevation = thisWeekWorkouts.Sum(w => w.ElevationGainMeters ?? 0);
+            int variety = thisWeekWorkouts.Select(w => w.Type).Distinct().Count();
+            double paceImprovement = CalculatePaceImprovement(thisWeekWorkouts, lastWeekWorkouts);
+
+            inputs.Add(new DevelopmentScoreCalculator.CriteriaInput
+            {
+                UserId = user.Id,
+                TotalDistanceKm = totalDistance,
+                ActiveDayCount = activeDays,
+                PaceImprovement = paceImprovement,
+                ElevationGainMeters = elevation,
+                SportVarietyCount = variety
+            });
+
+            rawDataByUserId[user.Id] = (totalDistance, activeDays, paceImprovement, elevation, variety);
+        }
+
+        var scores = DevelopmentScoreCalculator.Calculate(inputs);
+        var rankedScores = scores.OrderByDescending(s => s.ClosenessCoefficient).ToList();
+
+        var result = new List<DevelopmentScoreEntryDto>();
+        for (int i = 0; i < rankedScores.Count; i++)
+        {
+            var user = eligibleUsers.First(u => u.Id == rankedScores[i].UserId);
+            var raw = rawDataByUserId[rankedScores[i].UserId];
+
+            result.Add(new DevelopmentScoreEntryDto
+            {
+                Rank = i + 1,
+                UserId = user.Id,
+                Username = user.Username,
+                ProfilePhotoUrl = user.ProfilePhotoUrl,
+                Score = rankedScores[i].ClosenessCoefficient,
+                TotalDistanceKm = raw.distance,
+                ActiveDayCount = raw.activeDays,
+                PaceImprovement = raw.paceImprovement,
+                ElevationGainMeters = raw.elevation,
+                SportVarietyCount = raw.variety
+            });
+        }
+
+        return result.Take(50);
+    }
+
+    private static double CalculatePaceImprovement(List<Workout> thisWeek, List<Workout> lastWeek)
+    {
+        var thisWeekPace = AveragePaceMinutesPerKm(thisWeek);
+        var lastWeekPace = AveragePaceMinutesPerKm(lastWeek);
+
+        if (thisWeekPace == null || lastWeekPace == null)
+            return 0;
+
+        return Math.Round(lastWeekPace.Value - thisWeekPace.Value, 2);
+    }
+
+    private static double? AveragePaceMinutesPerKm(List<Workout> workouts)
+    {
+        var eligible = workouts
+            .Where(w => (w.Type == WorkoutType.Running || w.Type == WorkoutType.Cycling)
+                        && w.Distance.HasValue && w.Distance.Value > 0
+                        && w.Duration.HasValue)
+            .ToList();
+
+        if (!eligible.Any())
+            return null;
+
+        var paces = eligible.Select(w => w.Duration!.Value.TotalMinutes / w.Distance!.Value);
+        return paces.Average();
+    }
 
     public async Task<WeeklySummaryDto> GetWeeklySummaryAsync(string userId)
     {

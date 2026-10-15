@@ -86,6 +86,7 @@ public class WorkoutService : IWorkoutService
         {
             var coordinates = await GpxParser.ParseAsync(dto.GpxFile);
             workout.RouteCoordinates = System.Text.Json.JsonSerializer.Serialize(coordinates);
+            workout.ElevationGainMeters = GpxParser.CalculateElevationGain(coordinates);
         }
 
         if (dto.Tags != null && dto.Tags.Any())

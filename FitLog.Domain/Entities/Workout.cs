@@ -30,5 +30,6 @@ namespace FitLog.Domain.Entities
         public ICollection<Comment> Comments { get; set; } = new List<Comment>();
         public ICollection<WorkoutTag> WorkoutTags { get; set; } = new List<WorkoutTag>();
         public string? RouteCoordinates { get; set; }
+        public double? ElevationGainMeters { get; set; }
     }
 }
