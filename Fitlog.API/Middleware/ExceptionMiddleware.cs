@@ -24,7 +24,15 @@ public class ExceptionMiddleware
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Beklenmeyen bir hata oluştu. Path: {Path}", context.Request.Path);
+            // İş kuralı hataları (doğrulama, yetki, bulunamadı) beklenen durumlardır; log'u kirletmesin
+            if (ex is NotFoundException or Domain.Exceptions.ValidationException or DuplicateFollowException or UnauthorizedActionException)
+                _logger.LogWarning("İstek reddedildi ({Type}): {Message} Path: {Path}", ex.GetType().Name, ex.Message, context.Request.Path);
+            else
+                _logger.LogError(ex, "Beklenmeyen bir hata oluştu. Path: {Path}", context.Request.Path);
+
+            if (context.Response.HasStarted)
+                throw;
+
             await HandleExceptionAsync(context, ex);
         }
     }

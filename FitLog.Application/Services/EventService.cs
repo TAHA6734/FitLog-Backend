@@ -81,8 +81,7 @@ public class EventService : IEventService
         if (!Enum.TryParse<EventParticipationStatus>(dto.Status, true, out var status))
             throw new ValidationException("Geçersiz katılım durumu.");
 
-        var participants = await _unitOfWork.EventParticipants.GetAllAsync();
-        var existing = participants.FirstOrDefault(p => p.EventId == eventId && p.UserId == userId);
+        var existing = await _unitOfWork.EventParticipants.FirstOrDefaultAsync(p => p.EventId == eventId && p.UserId == userId);
 
         if (existing != null)
         {
@@ -118,8 +117,7 @@ public class EventService : IEventService
 
     private async Task EnsureAdminAsync(string groupId, string userId)
     {
-        var members = await _unitOfWork.GroupMembers.GetAllAsync();
-        var membership = members.FirstOrDefault(m => m.GroupId == groupId && m.UserId == userId);
+        var membership = await _unitOfWork.GroupMembers.FirstOrDefaultAsync(m => m.GroupId == groupId && m.UserId == userId);
 
         if (membership == null || membership.Role != GroupRole.Admin)
             throw new UnauthorizedActionException("Bu işlemi sadece grup admini yapabilir.");

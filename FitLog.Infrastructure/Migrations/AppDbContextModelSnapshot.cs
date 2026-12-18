@@ -533,6 +533,9 @@ namespace FitLog.Infrastructure.Migrations
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("int");
+
                     b.Property<bool>("IsUsed")
                         .HasColumnType("bit");
 

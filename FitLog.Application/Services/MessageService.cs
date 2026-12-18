@@ -30,8 +30,7 @@ public class MessageService : IMessageService
 
     private async Task<bool> AreConnectedAsync(string userId1, string userId2)
     {
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
-        return allFollows.Any(f =>
+        return await _unitOfWork.Follows.AnyAsync(f =>
         f.IsAccepted &&
         ((f.FollowerId == userId1 && f.FollowingId == userId2) ||
         (f.FollowerId == userId2 && f.FollowingId == userId1)));
@@ -48,6 +47,9 @@ public class MessageService : IMessageService
 
         if (string.IsNullOrWhiteSpace(dto.Content) && dto.Media == null)
             throw new ValidationException("Mesaj boş olamaz.");
+
+        if (dto.Content != null && dto.Content.Length > 2000)
+            throw new ValidationException("Mesaj en fazla 2000 karakter olabilir.");
 
         var receiver = await _unitOfWork.Users.GetByIdAsync(receiverId);
         if (receiver == null)
@@ -79,6 +81,15 @@ public class MessageService : IMessageService
             _unitOfWork.Conversations.Update(conversation);
         }
 
+        // Yanıtlanan mesaj aynı konuşmaya ait olmalı; aksi halde başka bir konuşmadaki
+        // mesajın içeriği ReplyToContent üzerinden sızdırılabilirdi.
+        if (!string.IsNullOrEmpty(dto.ReplyToMessageId))
+        {
+            var replied = await _unitOfWork.Messages.GetByIdAsync(dto.ReplyToMessageId);
+            if (replied == null || replied.ConversationId != conversation.Id)
+                throw new ValidationException("Yanıtlanan mesaj bulunamadı.");
+        }
+
         string? mediaUrl = null;
         string? mediaType = null;
         if (dto.Media != null)
@@ -89,9 +100,15 @@ public class MessageService : IMessageService
                     throw new ValidationException("Sesli mesaj boyutu 8MB'ı geçemez.");
                 mediaType = "audio";
             }
+            else if (dto.Media.ContentType.StartsWith("image/"))
+            {
+                if (dto.Media.Length > 10 * 1024 * 1024)
+                    throw new ValidationException("Fotoğraf boyutu 10MB'ı geçemez.");
+                mediaType = "image";
+            }
             else
             {
-                mediaType = "image";
+                throw new ValidationException("Sadece fotoğraf veya ses dosyası gönderilebilir.");
             }
 
             mediaUrl = await _fileService.SaveFileAsync(dto.Media, "messages");
@@ -147,8 +164,9 @@ public class MessageService : IMessageService
             throw new UnauthorizedActionException("Bu konuşmaya erişim yetkiniz yok.");
 
         var messages = await _unitOfWork.Messages.GetByConversationIdAsync(conversationId, page, pageSize);
-        var allDeletions = await _unitOfWork.MessageDeletions.GetAllAsync();
-        var hiddenMessageIds = allDeletions.Where(d => d.UserId == currentUserId).Select(d => d.MessageId).ToHashSet();
+        var messageIds = messages.Select(m => m.Id).ToList();
+        var hiddenMessageIds = (await _unitOfWork.MessageDeletions.FindAsync(d => d.UserId == currentUserId && messageIds.Contains(d.MessageId)))
+            .Select(d => d.MessageId).ToHashSet();
 
         var undeliveredIncoming = messages.Where(m => m.SenderId != currentUserId && !m.IsDelivered).ToList();
         if (undeliveredIncoming.Any())
@@ -177,8 +195,8 @@ public class MessageService : IMessageService
     {
         var conversations = await _unitOfWork.Conversations.GetUserConversationsAsync(userId);
 
-        var allPinned = await _unitOfWork.PinnedConversations.GetAllAsync();
-        var myPinned = allPinned.Where(p => p.UserId == userId).ToDictionary(p => p.ConversationId, p => p.PinnedAt);
+        var myPinned = (await _unitOfWork.PinnedConversations.FindAsync(p => p.UserId == userId))
+            .ToDictionary(p => p.ConversationId, p => p.PinnedAt);
 
         var result = new List<ConversationResponseDto>();
         foreach (var conv in conversations)
@@ -228,8 +246,7 @@ public class MessageService : IMessageService
         if (conversation.UserOneId != userId && conversation.UserTwoId != userId)
             throw new UnauthorizedActionException("Bu konuşmaya erişim yetkiniz yok.");
 
-        var allPinned = await _unitOfWork.PinnedConversations.GetAllAsync();
-        var alreadyPinned = allPinned.Any(p => p.UserId == userId && p.ConversationId == conversationId);
+        var alreadyPinned = await _unitOfWork.PinnedConversations.AnyAsync(p => p.UserId == userId && p.ConversationId == conversationId);
         if (alreadyPinned)
             return;
 
@@ -244,8 +261,7 @@ public class MessageService : IMessageService
 
     public async Task UnpinConversationAsync(string userId, string conversationId)
     {
-        var allPinned = await _unitOfWork.PinnedConversations.GetAllAsync();
-        var pin = allPinned.FirstOrDefault(p => p.UserId == userId && p.ConversationId == conversationId);
+        var pin = await _unitOfWork.PinnedConversations.FirstOrDefaultAsync(p => p.UserId == userId && p.ConversationId == conversationId);
         if (pin == null)
             return;
 
@@ -323,12 +339,16 @@ public class MessageService : IMessageService
 
     public async Task<MessageResponseDto> ReactToMessageAsync(string messageId, string userId, string emoji)
     {
+        if (string.IsNullOrWhiteSpace(emoji) || emoji.Length > 16)
+            throw new ValidationException("Geçersiz emoji.");
+
         var message = await _unitOfWork.Messages.GetByIdAsync(messageId);
         if (message == null)
             throw new NotFoundException("Message", messageId);
 
-        var allReactions = await _unitOfWork.MessageReactions.GetAllAsync();
-        var existing = allReactions.FirstOrDefault(r => r.MessageId == messageId && r.UserId == userId);
+        await EnsureParticipantAsync(message.ConversationId, userId);
+
+        var existing = await _unitOfWork.MessageReactions.FirstOrDefaultAsync(r => r.MessageId == messageId && r.UserId == userId);
 
         if (existing != null)
         {
@@ -353,9 +373,7 @@ public class MessageService : IMessageService
 
     public async Task RemoveReactionAsync(string messageId, string userId)
     {
-        var allReactions = await _unitOfWork.MessageReactions.GetAllAsync();
-        var existing = allReactions.FirstOrDefault(r => r.MessageId == messageId && r.UserId == userId);
-
+        var existing = await _unitOfWork.MessageReactions.FirstOrDefaultAsync(r => r.MessageId == messageId && r.UserId == userId);
         if (existing != null)
         {
             _unitOfWork.MessageReactions.Delete(existing);
@@ -381,10 +399,9 @@ public class MessageService : IMessageService
             }
         }
 
-        var allReactions = await _unitOfWork.MessageReactions.GetAllAsync();
+        var messageReactions = await _unitOfWork.MessageReactions.FindAsync(r => r.MessageId == m.Id);
         var reactions = new List<ReactionDto>();
-
-        foreach (var r in allReactions.Where(r => r.MessageId == m.Id))
+        foreach (var r in messageReactions)
         {
             var user = await _unitOfWork.Users.GetByIdAsync(r.UserId);
             reactions.Add(new ReactionDto
@@ -422,6 +439,8 @@ public class MessageService : IMessageService
         {
             throw new NotFoundException("Message", messageId);
         }
+
+        await EnsureParticipantAsync(message.ConversationId, userId);
         if (forEveryone)
         {
             if (message.SenderId != userId)
@@ -436,8 +455,7 @@ public class MessageService : IMessageService
         }
         else
         {
-            var allDeletions = await _unitOfWork.MessageDeletions.GetAllAsync();
-            var alreadyDeleted = allDeletions.Any(d => d.MessageId == messageId && d.UserId == userId);
+            var alreadyDeleted = await _unitOfWork.MessageDeletions.AnyAsync(d => d.MessageId == messageId && d.UserId == userId);
 
             if (!alreadyDeleted)
             {
@@ -446,5 +464,12 @@ public class MessageService : IMessageService
             }
         }
         await _unitOfWork.SaveChangesAsync();
+    }
+
+    private async Task EnsureParticipantAsync(string conversationId, string userId)
+    {
+        var conversation = await _unitOfWork.Conversations.GetByIdAsync(conversationId);
+        if (conversation == null || (conversation.UserOneId != userId && conversation.UserTwoId != userId))
+            throw new UnauthorizedActionException("Bu mesaja erişim yetkiniz yok.");
     }
 }

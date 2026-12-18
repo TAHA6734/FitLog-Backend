@@ -70,8 +70,11 @@ public class GroupController : ControllerBase
         return Ok();
     }
     [HttpGet("search")]
-    public async Task<IActionResult> Search([FromQuery] string query)
+    public async Task<IActionResult> Search([FromQuery] string? query)
     {
+        if (string.IsNullOrWhiteSpace(query))
+            return Ok(Array.Empty<object>());
+
         var result = await _groupService.SearchGroupsAsync(query);
         return Ok(result);
     }

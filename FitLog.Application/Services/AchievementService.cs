@@ -35,8 +35,7 @@ public class AchievementService : IAchievementService
         await CheckAndUnlockAsync(userId);
         var stats = await ComputeStatsAsync(userId);
 
-        var allUnlocked = await _unitOfWork.UserAchievements.GetAllAsync();
-        var myUnlocked = allUnlocked.Where(a => a.UserId == userId).ToDictionary(a => a.AchievementKey, a => a.UnlockedAt);
+        var myUnlocked = (await _unitOfWork.UserAchievements.FindAsync(a => a.UserId == userId)).ToDictionary(a => a.AchievementKey, a => a.UnlockedAt);
 
         var result = new List<AchievementResponseDto>();
 
@@ -67,8 +66,7 @@ public class AchievementService : IAchievementService
     {
         var stats = await ComputeStatsAsync(userId);
 
-        var allUnlocked = await _unitOfWork.UserAchievements.GetAllAsync();
-        var myUnlockedKeys = allUnlocked.Where(a => a.UserId == userId).Select(a => a.AchievementKey).ToHashSet();
+        var myUnlockedKeys = (await _unitOfWork.UserAchievements.FindAsync(a => a.UserId == userId)).Select(a => a.AchievementKey).ToHashSet();
 
         foreach (var def in AchievementCatalog.All)
         {

@@ -31,8 +31,7 @@ public class SignalRNotificationService : INotificationService
 
         if (type == "message" && relatedUserId != null)
         {
-            var all = await _unitOfWork.Notifications.GetAllAsync();
-            var existing = all.FirstOrDefault(n =>
+            var existing = await _unitOfWork.Notifications.FirstOrDefaultAsync(n =>
             n.UserId == targetUserId &&
             n.Type == "message" &&
             n.RelatedUserId == relatedUserId &&
@@ -127,8 +126,7 @@ public class SignalRNotificationService : INotificationService
 
     public async Task MarkFollowRequestHandledAsync(string targetUserId, string requesterId)
     {
-        var all = await _unitOfWork.Notifications.GetAllAsync();
-        var matching = all.Where(n =>
+        var matching = await _unitOfWork.Notifications.FindAsync(n =>
         n.UserId == targetUserId &&
         n.Type == "follow_request" &&
         n.RelatedUserId == requesterId &&
@@ -151,8 +149,7 @@ public class SignalRNotificationService : INotificationService
 
     public async Task ClearMessageNotificationsAsync(string userId, string fromUserId)
     {
-        var all = await _unitOfWork.Notifications.GetAllAsync();
-        var matching = all.Where(n =>
+        var matching = await _unitOfWork.Notifications.FindAsync(n =>
         n.UserId == userId &&
         n.Type == "message" &&
         n.RelatedUserId == fromUserId);
@@ -172,9 +169,7 @@ public class SignalRNotificationService : INotificationService
 
     public async Task<IEnumerable<NotificationResponseDto>> GetUserNotificationsAsync(string userId)
     {
-        var all = await _unitOfWork.Notifications.GetAllAsync();
-        var myNotifications = all
-        .Where(n => n.UserId == userId)
+        var myNotifications = (await _unitOfWork.Notifications.FindAsync(n => n.UserId == userId))
         .OrderByDescending(n => n.CreatedAt)
         .Take(50)
         .ToList();
@@ -217,8 +212,7 @@ public class SignalRNotificationService : INotificationService
 
     public async Task MarkAllAsReadAsync(string userId)
     {
-        var all = await _unitOfWork.Notifications.GetAllAsync();
-        var unread = all.Where(n => n.UserId == userId && !n.IsRead);
+        var unread = await _unitOfWork.Notifications.FindAsync(n => n.UserId == userId && !n.IsRead);
 
         foreach (var n in unread)
         {
@@ -231,8 +225,7 @@ public class SignalRNotificationService : INotificationService
 
     public async Task<int> GetUnreadCountAsync(string userId)
     {
-        var all = await _unitOfWork.Notifications.GetAllAsync();
-        return all.Count(n => n.UserId == userId && !n.IsRead);
+        return await _unitOfWork.Notifications.CountAsync(n => n.UserId == userId && !n.IsRead);
     }
 
     public async Task DeleteNotificationAsync(string notificationId, string userId)
@@ -250,9 +243,8 @@ public class SignalRNotificationService : INotificationService
 
     public async Task DeleteNotificationsAsync(IEnumerable<string> notificationIds, string userId)
     {
-        var idSet = notificationIds.ToHashSet();
-        var all = await _unitOfWork.Notifications.GetAllAsync();
-        var toDelete = all.Where(n => n.UserId == userId && idSet.Contains(n.Id));
+        var idList = notificationIds.Distinct().Take(500).ToList();
+        var toDelete = await _unitOfWork.Notifications.FindAsync(n => n.UserId == userId && idList.Contains(n.Id));
 
         foreach (var n in toDelete)
         {
@@ -264,8 +256,7 @@ public class SignalRNotificationService : INotificationService
 
     public async Task DeleteAllNotificationsAsync(string userId)
     {
-        var all = await _unitOfWork.Notifications.GetAllAsync();
-        var mine = all.Where(n => n.UserId == userId);
+        var mine = await _unitOfWork.Notifications.FindAsync(n => n.UserId == userId);
 
         foreach (var n in mine)
         {

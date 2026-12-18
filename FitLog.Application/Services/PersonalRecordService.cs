@@ -20,8 +20,7 @@ public class PersonalRecordService : IPersonalRecordService
         if (workout.Distance == null || workout.Distance <= 0)
             return null;
 
-        var allRecords = await _unitOfWork.PersonalRecords.GetAllAsync();
-        var existingRecord = allRecords.FirstOrDefault(pr => pr.UserId == userId && pr.Type == workout.Type);
+        var existingRecord = await _unitOfWork.PersonalRecords.FirstOrDefaultAsync(pr => pr.UserId == userId && pr.Type == workout.Type);
 
         if (existingRecord == null)
         {
@@ -59,8 +58,7 @@ public class PersonalRecordService : IPersonalRecordService
 
     public async Task<IEnumerable<PersonalRecordResponseDto>> GetUserRecordsAsync(string userId)
     {
-        var allRecords = await _unitOfWork.PersonalRecords.GetAllAsync();
-        var userRecords = allRecords.Where(pr => pr.UserId == userId);
+        var userRecords = await _unitOfWork.PersonalRecords.FindAsync(pr => pr.UserId == userId);
 
         return userRecords.Select(MapToDto);
     }

@@ -23,6 +23,8 @@ public class FeedController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetFeed([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string sortBy = "chronological")
     {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
         var result = await _feedService.GetFeedAsync(CurrentUserId, page, pageSize, sortBy);
         return Ok(result);
     }

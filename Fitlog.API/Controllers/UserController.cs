@@ -1,6 +1,5 @@
 ﻿using FitLog.Application.DTOs.User;
 using FitLog.Application.Interfaces;
-using FitLog.Infrastructure.Migrations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
@@ -15,8 +14,11 @@ public class UserController : ControllerBase
     private readonly IUserService _userService;
     private readonly INotificationPreferenceService _notificationPreferenceService;
 
-    public UserController(IUserService userService, INotificationPreferenceService notificationPreferenceService)
+    private readonly IWebHostEnvironment _environment;
+
+    public UserController(IUserService userService, INotificationPreferenceService notificationPreferenceService, IWebHostEnvironment environment)
     {
+        _environment = environment;
         _userService = userService;
         _notificationPreferenceService = notificationPreferenceService;
     }
@@ -53,8 +55,11 @@ public class UserController : ControllerBase
     }
 
     [HttpGet("search")]
-    public async Task<IActionResult> Search([FromQuery] string query)
+    public async Task<IActionResult> Search([FromQuery] string? query)
     {
+        if (string.IsNullOrWhiteSpace(query))
+            return Ok(Array.Empty<object>());
+
         var result = await _userService.SearchUsersAsync(query);
         return Ok(result);
     }
@@ -110,6 +115,11 @@ public class UserController : ControllerBase
     [HttpPut("me/premium")]
     public async Task<IActionResult> SetPremium([FromBody] SetPremiumDto dto)
     {
+        // Ücretsiz premium açma anahtarı sadece geliştirme ortamında çalışır;
+        // gerçek ortamda premium yalnızca ödeme (PaymentController) ile alınır.
+        if (!_environment.IsDevelopment())
+            return NotFound();
+
         await _userService.SetPremiumAsync(CurrentUserId, dto.IsPremium);
         return Ok();
     }

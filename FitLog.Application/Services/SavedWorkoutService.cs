@@ -11,9 +11,11 @@ public class SavedWorkoutService : ISavedWorkoutService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
+    private readonly IBlockService _blockService;
 
-    public SavedWorkoutService(IUnitOfWork unitOfWork, IMapper mapper)
+    public SavedWorkoutService(IUnitOfWork unitOfWork, IMapper mapper, IBlockService blockService)
     {
+        _blockService = blockService;
         _unitOfWork = unitOfWork;
         _mapper = mapper;
     }
@@ -24,8 +26,9 @@ public class SavedWorkoutService : ISavedWorkoutService
         if (workout == null)
             throw new NotFoundException("Workout", workoutId);
 
-        var allSaved = await _unitOfWork.SavedWorkouts.GetAllAsync();
-        var alreadySaved = allSaved.Any(s => s.UserId == userId && s.WorkoutId == workoutId);
+        await WorkoutAccess.EnsureCanViewAsync(_unitOfWork, _blockService, workout.UserId, userId);
+
+        var alreadySaved = await _unitOfWork.SavedWorkouts.AnyAsync(s => s.UserId == userId && s.WorkoutId == workoutId);
         if (alreadySaved)
             throw new ValidationException("Bu antrenman zaten kayıtlı.");
 
@@ -41,8 +44,7 @@ public class SavedWorkoutService : ISavedWorkoutService
 
     public async Task UnsaveAsync(string userId, string workoutId)
     {
-        var allSaved = await _unitOfWork.SavedWorkouts.GetAllAsync();
-        var saved = allSaved.FirstOrDefault(s => s.UserId == userId && s.WorkoutId == workoutId);
+        var saved = await _unitOfWork.SavedWorkouts.FirstOrDefaultAsync(s => s.UserId == userId && s.WorkoutId == workoutId);
         if (saved == null)
             throw new NotFoundException("Bu antrenman kayıtlı değil.");
 
@@ -52,15 +54,12 @@ public class SavedWorkoutService : ISavedWorkoutService
 
     public async Task<bool> IsSavedAsync(string userId, string workoutId)
     {
-        var allSaved = await _unitOfWork.SavedWorkouts.GetAllAsync();
-        return allSaved.Any(s => s.UserId == userId && s.WorkoutId == workoutId);
+        return await _unitOfWork.SavedWorkouts.AnyAsync(s => s.UserId == userId && s.WorkoutId == workoutId);
     }
 
     public async Task<IEnumerable<WorkoutResponseDto>> GetSavedWorkoutsAsync(string userId)
     {
-        var allSaved = await _unitOfWork.SavedWorkouts.GetAllAsync();
-        var mySaved = allSaved
-        .Where(s => s.UserId == userId)
+        var mySaved = (await _unitOfWork.SavedWorkouts.FindAsync(s => s.UserId == userId))
         .OrderByDescending(s => s.CreatedAt)
         .ToList();
 
@@ -69,6 +68,10 @@ public class SavedWorkoutService : ISavedWorkoutService
         {
             var workout = await _unitOfWork.Workouts.GetWithDetailsAsync(saved.WorkoutId);
             if (workout == null)
+                continue;
+
+            // Kaydedildikten sonra hesap gizlendiyse / engelleme olduysa artık gösterme
+            if (!await WorkoutAccess.CanViewAsync(_unitOfWork, _blockService, workout.UserId, userId))
                 continue;
 
             var dto = _mapper.Map<WorkoutResponseDto>(workout);

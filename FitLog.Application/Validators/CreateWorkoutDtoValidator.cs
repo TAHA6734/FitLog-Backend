@@ -23,6 +23,22 @@ namespace FitLog.Application.Validators
             RuleFor(x => x.Photo)
                 .Must(BeAValidFileSize).When(x => x.Photo != null)
                 .WithMessage("Dosya boyutu en fazla 10MB olabilir.");
+
+            RuleFor(x => x.Photo)
+                .Must(f => f!.ContentType.StartsWith("image/")).When(x => x.Photo != null)
+                .WithMessage("Fotoğraf alanına sadece görsel dosyası yüklenebilir.");
+
+            RuleFor(x => x.FocusArea).MaximumLength(50);
+            RuleFor(x => x.CustomStat).MaximumLength(100);
+
+            RuleFor(x => x.Tags)
+                .Must(t => t == null || t.Count <= 10).WithMessage("En fazla 10 etiket eklenebilir.");
+            RuleForEach(x => x.Tags)
+                .NotEmpty().MaximumLength(30).WithMessage("Etiketler en fazla 30 karakter olabilir.");
+
+            RuleFor(x => x.GpxFile)
+                .Must(f => f!.Length <= 5 * 1024 * 1024).When(x => x.GpxFile != null)
+                .WithMessage("GPX dosyası en fazla 5MB olabilir.");
                 
             
         

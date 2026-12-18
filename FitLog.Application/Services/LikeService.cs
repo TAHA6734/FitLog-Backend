@@ -26,8 +26,7 @@ public class LikeService : ILikeService
         if (workout == null)
             throw new NotFoundException("Workout", workoutId);
 
-        var isBlocked = await _blockService.IsBlockedAsync(userId, workout.UserId);
-        if (isBlocked)
+        if (!await WorkoutAccess.CanViewAsync(_unitOfWork, _blockService, workout.UserId, userId))
             throw new UnauthorizedActionException("Bu antrenmanla etkileşime giremezsiniz.");
 
         var alreadyLiked = await _unitOfWork.Likes.HasLikedAsync(userId, workoutId);
@@ -63,8 +62,7 @@ public class LikeService : ILikeService
 
     public async Task UnlikeWorkoutAsync(string userId, string workoutId)
     {
-        var likes = await _unitOfWork.Likes.GetAllAsync();
-        var like = likes.FirstOrDefault(l=>l.UserId == userId && l.WorkoutId == workoutId);
+        var like = await _unitOfWork.Likes.FirstOrDefaultAsync(l => l.UserId == userId && l.WorkoutId == workoutId);
 
         if (like == null)
             throw new NotFoundException("Beğeni bulunamadı.");

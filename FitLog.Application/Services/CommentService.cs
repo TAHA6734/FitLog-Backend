@@ -39,8 +39,7 @@ public class CommentService : ICommentService
         await _unitOfWork.SaveChangesAsync();
 
         var user = await _unitOfWork.Users.GetByIdAsync(userId);
-        var allLikes = await _unitOfWork.CommentLikes.GetAllAsync();
-
+        var commentLikes = await _unitOfWork.CommentLikes.FindAsync(l => l.CommentId == commentId);
         return new CommentResponseDto
         {
             Id = comment.Id,
@@ -51,8 +50,8 @@ public class CommentService : ICommentService
             IsEdited = comment.IsEdited,
             CreatedAt = comment.CreatedAt,
             ParentCommentId = comment.ParentCommentId,
-            LikeCount = allLikes.Count(l => l.CommentId == commentId),
-            IsLikedByCurrentUser = allLikes.Any(l => l.CommentId == commentId && l.UserId == userId),
+            LikeCount = commentLikes.Count,
+            IsLikedByCurrentUser = commentLikes.Any(l => l.UserId == userId),
         };
     }
 
@@ -62,9 +61,12 @@ public class CommentService : ICommentService
         if (workout == null)
             throw new NotFoundException("Workout", workoutId);
 
-        var isBlocked = await _blockService.IsBlockedAsync(userId, workout.UserId);
-        if (isBlocked)
+        if (!await WorkoutAccess.CanViewAsync(_unitOfWork, _blockService, workout.UserId, userId))
             throw new UnauthorizedActionException("Bu antrenmanla etkileşime giremezsiniz.");
+
+        if (string.IsNullOrWhiteSpace(dto.Content))
+            throw new ValidationException("Yorum boş olamaz.");
+        dto.Content = dto.Content.Trim();
 
         var user = await _unitOfWork.Users.GetByIdAsync(userId);
         if (user == null)
@@ -102,12 +104,10 @@ public class CommentService : ICommentService
         var mentionedUsernames = ExtractMentions(dto.Content);
         if (mentionedUsernames.Any())
         {
-            var allUsers = await _unitOfWork.Users.GetAllAsync();
-
-            foreach (var username in mentionedUsernames.Distinct())
+            // En fazla 10 farklı kullanıcı etiketlenebilir (bildirim spam'ini önler)
+            foreach (var username in mentionedUsernames.Distinct(StringComparer.OrdinalIgnoreCase).Take(10))
             {
-                var mentionedUser = allUsers.FirstOrDefault(u =>
-                u.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
+                var mentionedUser = await _unitOfWork.Users.GetByUsernameAsync(username);
 
                 if (mentionedUser != null && mentionedUser.Id != userId && mentionedUser.Id != workout.UserId)
                 {
@@ -158,8 +158,7 @@ public class CommentService : ICommentService
             throw new UnauthorizedActionException("Bu yorumu silme yetkiniz yok.");
 
         // Bu yoruma verilmiş yanıtları da (varsa) birlikte sil
-        var allComments = await _unitOfWork.Comments.GetAllAsync();
-        var replies = allComments.Where(c => c.ParentCommentId == commentId).ToList();
+        var replies = await _unitOfWork.Comments.FindAsync(c => c.ParentCommentId == commentId);
         foreach (var reply in replies)
         {
             _unitOfWork.Comments.Delete(reply);
@@ -175,8 +174,11 @@ public class CommentService : ICommentService
         if (comment == null)
             throw new NotFoundException("Comment", commentId);
 
-        var allLikes = await _unitOfWork.CommentLikes.GetAllAsync();
-        var alreadyLiked = allLikes.Any(l => l.CommentId == commentId && l.UserId == userId);
+        var workout = await _unitOfWork.Workouts.GetByIdAsync(comment.WorkoutId);
+        if (workout == null || !await WorkoutAccess.CanViewAsync(_unitOfWork, _blockService, workout.UserId, userId))
+            throw new UnauthorizedActionException("Bu yorumla etkileşime giremezsiniz.");
+
+        var alreadyLiked = await _unitOfWork.CommentLikes.AnyAsync(l => l.CommentId == commentId && l.UserId == userId);
         if (alreadyLiked)
             return;
 
@@ -187,8 +189,7 @@ public class CommentService : ICommentService
 
     public async Task UnlikeCommentAsync(string commentId, string userId)
     {
-        var allLikes = await _unitOfWork.CommentLikes.GetAllAsync();
-        var like = allLikes.FirstOrDefault(l => l.CommentId == commentId && l.UserId == userId);
+        var like = await _unitOfWork.CommentLikes.FirstOrDefaultAsync(l => l.CommentId == commentId && l.UserId == userId);
         if (like == null)
             return;
 
@@ -216,21 +217,17 @@ public class CommentService : ICommentService
 
             if (owner.IsPrivate)
             {
-                var allFollows = await _unitOfWork.Follows.GetAllAsync();
                 var isAcceptedFollower = requestingUserId != null &&
-                allFollows.Any(f => f.FollowerId == requestingUserId && f.FollowingId == workout.UserId && f.IsAccepted);
+                await _unitOfWork.Follows.AnyAsync(f => f.FollowerId == requestingUserId && f.FollowingId == workout.UserId && f.IsAccepted);
 
                 if (!isAcceptedFollower)
                     throw new UnauthorizedActionException("Bu içeriği görüntülemek için hesabı takip etmelisin.");
             }
         }
 
-        var allComments = await _unitOfWork.Comments.GetAllAsync();
-        var comments = allComments.Where(c => c.WorkoutId == workoutId).OrderBy(c => c.CreatedAt).ToList();
-
-        var allCommentLikes = await _unitOfWork.CommentLikes.GetAllAsync();
-        var commentIds = comments.Select(c => c.Id).ToHashSet();
-        var relevantLikes = allCommentLikes.Where(l => commentIds.Contains(l.CommentId)).ToList();
+        var comments = (await _unitOfWork.Comments.FindAsync(c => c.WorkoutId == workoutId)).OrderBy(c => c.CreatedAt).ToList();
+        var commentIds = comments.Select(c => c.Id).ToList();
+        var relevantLikes = await _unitOfWork.CommentLikes.FindAsync(l => commentIds.Contains(l.CommentId));
 
         var commentsById = comments.ToDictionary(c => c.Id);
 

@@ -26,8 +26,7 @@ public class BlockService : IBlockService
         if (targetUser == null)
             throw new NotFoundException("User", blockedId);
 
-        var blocks = await _unitOfWork.BlockedUsers.GetAllAsync();
-        var alreadyBlockedByMe = blocks.Any(b => b.BlockerId == blockerId && b.BlockedId == blockedId);
+        var alreadyBlockedByMe = await _unitOfWork.BlockedUsers.AnyAsync(b => b.BlockerId == blockerId && b.BlockedId == blockedId);
         if (alreadyBlockedByMe)
             throw new ValidationException("Bu kullanıcıyı zaten engellediniz.");
 
@@ -40,10 +39,9 @@ public class BlockService : IBlockService
         await _unitOfWork.BlockedUsers.AddAsync(block);
 
         // Engelleme, karşılıklı takip ilişkisini de otomatik kaldırır
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var mutualFollows = follows.Where(f =>
+        var mutualFollows = await _unitOfWork.Follows.FindAsync(f =>
         (f.FollowerId == blockerId && f.FollowingId == blockedId) ||
-        (f.FollowerId == blockedId && f.FollowingId == blockerId)).ToList();
+        (f.FollowerId == blockedId && f.FollowingId == blockerId));
 
         foreach (var follow in mutualFollows)
         {
@@ -62,8 +60,7 @@ public class BlockService : IBlockService
 
     public async Task UnblockUserAsync(string blockerId, string blockedId)
     {
-        var blocks = await _unitOfWork.BlockedUsers.GetAllAsync();
-        var block = blocks.FirstOrDefault(b => b.BlockerId == blockerId && b.BlockedId == blockedId);
+        var block = await _unitOfWork.BlockedUsers.FirstOrDefaultAsync(b => b.BlockerId == blockerId && b.BlockedId == blockedId);
 
         if (block == null)
             throw new NotFoundException("Engelleme kaydı bulunamadı.");
@@ -74,22 +71,20 @@ public class BlockService : IBlockService
 
     public async Task<bool> IsBlockedAsync(string userId, string otherUserId)
     {
-        var blocks = await _unitOfWork.BlockedUsers.GetAllAsync();
-        return blocks.Any(b =>
+        return await _unitOfWork.BlockedUsers.AnyAsync(b =>
         (b.BlockerId == userId && b.BlockedId == otherUserId) ||
         (b.BlockerId == otherUserId && b.BlockedId == userId));
     }
 
     public async Task<IEnumerable<string>> GetBlockedUserIdsAsync(string userId)
     {
-        var blocks = await _unitOfWork.BlockedUsers.GetAllAsync();
-        return blocks.Where(b => b.BlockerId == userId).Select(b => b.BlockedId);
+        var blocks = await _unitOfWork.BlockedUsers.FindAsync(b => b.BlockerId == userId);
+        return blocks.Select(b => b.BlockedId);
     }
 
     public async Task<IEnumerable<FollowUserDto>> GetBlockedUsersAsync(string userId)
     {
-        var allBlocks = await _unitOfWork.BlockedUsers.GetAllAsync();
-        var blocked = allBlocks.Where(b => b.BlockerId == userId);
+        var blocked = await _unitOfWork.BlockedUsers.FindAsync(b => b.BlockerId == userId);
 
         var result = new List<FollowUserDto>();
         foreach (var b in blocked)

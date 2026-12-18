@@ -53,9 +53,16 @@ public class StoryService : IStoryService
         }
         else
         {
+            if (!dto.Media.ContentType.StartsWith("image/"))
+                throw new ValidationException("Hikaye için sadece fotoğraf veya video yüklenebilir.");
             if (dto.Media.Length > 10 * 1024 * 1024)
                 throw new ValidationException("Fotoğraf boyutu 10MB'ı geçemez.");
         }
+
+        if (dto.TextContent != null && dto.TextContent.Length > 300)
+            throw new ValidationException("Hikaye metni en fazla 300 karakter olabilir.");
+        if (dto.TextColor != null && dto.TextColor.Length > 30)
+            throw new ValidationException("Geçersiz metin rengi.");
 
         var mediaUrl = await _fileService.SaveFileAsync(dto.Media, "stories");
 
@@ -91,10 +98,10 @@ public class StoryService : IStoryService
             DurationSeconds = duration,
             TextContent = string.IsNullOrWhiteSpace(dto.TextContent) ? null : dto.TextContent.Trim(),
             TextFontFamily = fontFamily,
-            TextFontSize = dto.TextFontSize,
+            TextFontSize = dto.TextFontSize.HasValue ? Math.Clamp(dto.TextFontSize.Value, 8, 120) : null,
             TextColor = dto.TextColor,
-            TextPositionXPercent = dto.TextPositionXPercent,
-            TextPositionYPercent = dto.TextPositionYPercent,
+            TextPositionXPercent = dto.TextPositionXPercent.HasValue ? Math.Clamp(dto.TextPositionXPercent.Value, 0, 100) : null,
+            TextPositionYPercent = dto.TextPositionYPercent.HasValue ? Math.Clamp(dto.TextPositionYPercent.Value, 0, 100) : null,
             MusicUrl = musicUrl,
             MusicStartSeconds = musicUrl != null ? ClampMusicStart(dto.MusicStartSeconds) : null
 
@@ -109,16 +116,12 @@ public class StoryService : IStoryService
     public async Task<IEnumerable<StoryFeedGroupDto>> GetFeedStoriesAsync(string userId)
     {
         var now = DateTime.UtcNow;
-        var allStories = await _unitOfWork.Stories.GetAllAsync();
-        var activeStories = allStories.Where(s => s.ExpiresAt > now).ToList();
-
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
-        var followingIds = allFollows
-        .Where(f => f.FollowerId == userId && f.IsAccepted)
-        .Select(f => f.FollowingId)
-        .ToHashSet();
-
-        var allViews = await _unitOfWork.StoryViews.GetAllAsync();
+        var followingIdList = (await _unitOfWork.Follows.GetFollowingIdsAsync(userId)).ToList();
+        var followingIds = followingIdList.ToHashSet();
+        var activeStories = await _unitOfWork.Stories.FindAsync(s =>
+            s.ExpiresAt > now && (s.UserId == userId || followingIdList.Contains(s.UserId)));
+        var activeStoryIds = activeStories.Select(s => s.Id).ToList();
+        var allViews = await _unitOfWork.StoryViews.FindAsync(v => activeStoryIds.Contains(v.StoryId));
         var myViewedStoryIds = allViews.Where(v => v.ViewerId == userId).Select(v => v.StoryId).ToHashSet();
 
         var relevantStories = new List<Story>();
@@ -190,8 +193,13 @@ public class StoryService : IStoryService
         if (story.UserId == viewerId)
             return;
 
-        var allViews = await _unitOfWork.StoryViews.GetAllAsync();
-        var alreadyViewed = allViews.Any(v => v.StoryId == storyId && v.ViewerId == viewerId);
+        // Sadece hikayeyi görebilen (kabul edilmiş takipçi, engellenmemiş) kullanıcılar görüntülenme bırakabilir
+        var canView = await _unitOfWork.Follows.AnyAsync(f => f.FollowerId == viewerId && f.FollowingId == story.UserId && f.IsAccepted)
+                      && !await _blockService.IsBlockedAsync(viewerId, story.UserId);
+        if (!canView)
+            throw new UnauthorizedActionException("Bu hikayeyi görüntüleyemezsin.");
+
+        var alreadyViewed = await _unitOfWork.StoryViews.AnyAsync(v => v.StoryId == storyId && v.ViewerId == viewerId);
         if (alreadyViewed)
             return;
 
@@ -209,8 +217,7 @@ public class StoryService : IStoryService
         if (story.UserId != ownerId)
             throw new UnauthorizedActionException("Bu hikayenin görüntüleyenlerini göremezsin.");
 
-        var allViews = await _unitOfWork.StoryViews.GetAllAsync();
-        var viewsForStory = allViews.Where(v => v.StoryId == storyId).OrderByDescending(v => v.ViewedAt);
+        var viewsForStory = (await _unitOfWork.StoryViews.FindAsync(v => v.StoryId == storyId)).OrderByDescending(v => v.ViewedAt);
 
         var result = new List<StoryViewerDto>();
         foreach (var v in viewsForStory)
