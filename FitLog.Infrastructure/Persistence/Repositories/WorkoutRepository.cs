@@ -46,7 +46,7 @@ public class WorkoutRepository : GenericRepository<Workout>, IWorkoutRepository
     public async Task<IEnumerable<Workout>> GetFeedForUserAsync(string userId, int page, int pageSize)
     {
         var followingIds = await _context.Follows
-                .Where(f=>f.FollowerId == userId)
+                .Where(f => f.FollowerId == userId && f.IsAccepted)
                 .Select(f=>f.FollowingId)
                 .ToListAsync();
 
@@ -65,7 +65,7 @@ public class WorkoutRepository : GenericRepository<Workout>, IWorkoutRepository
     public async Task<IEnumerable<Workout>> GetFeedForUserByEngagementAsync(string userId, int page, int pageSize)
     {
         var followingIds = await _context.Follows
-            .Where(f => f.FollowerId == userId)
+            .Where(f => f.FollowerId == userId && f.IsAccepted)
             .Select(f => f.FollowingId)
             .ToListAsync();
 

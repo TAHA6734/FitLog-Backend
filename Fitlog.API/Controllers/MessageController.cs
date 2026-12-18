@@ -78,6 +78,8 @@ public class MessageController : ControllerBase
     [HttpGet("{conversationId}")]
     public async Task<IActionResult> GetMessages(string conversationId, [FromQuery] int page = 1, [FromQuery] int pageSize = 20)
     {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
         var result = await _messageService.GetMessagesAsync(conversationId, CurrentUserId, page, pageSize);
         return Ok(result);
     }
@@ -108,7 +110,7 @@ public class MessageController : ControllerBase
         await _messageService.DeleteMessageAsync(messageId, CurrentUserId, forEveryone);
         return Ok();
     }
-    [HttpPost("{conversation}/pin")]
+    [HttpPost("{conversationId}/pin")]
     public async Task<IActionResult>Pin(string conversationId)
     {
         await _messageService.PinConversationAsync(CurrentUserId, conversationId);

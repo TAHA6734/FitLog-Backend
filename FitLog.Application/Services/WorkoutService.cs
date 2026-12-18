@@ -91,10 +91,18 @@ public class WorkoutService : IWorkoutService
 
         if (dto.Tags != null && dto.Tags.Any())
         {
-            foreach (var tagName in dto.Tags.Distinct())
+            // Etiketler normalize edilir (boşluk temizleme + küçük harf) ve tekrar edenler atılır;
+            // aksi halde "Koşu" ve "koşu" aynı kayıtta iki kez eklenmeye çalışılıp unique index hatası veriyordu.
+            var normalizedTags = dto.Tags
+                .Select(t => t?.Trim().TrimStart('#').ToLowerInvariant())
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Select(t => t!)
+                .Distinct()
+                .Take(10);
+
+            foreach (var tagName in normalizedTags)
             {
-                var allTags = await _unitOfWork.Tags.GetAllAsync();
-                var existingTag = allTags.FirstOrDefault(t => t.Name.Equals(tagName, StringComparison.OrdinalIgnoreCase));
+                var existingTag = await _unitOfWork.Tags.FirstOrDefaultAsync(t => t.Name == tagName);
 
                 Tag tag;
                 if (existingTag != null)
@@ -103,7 +111,7 @@ public class WorkoutService : IWorkoutService
                 }
                 else
                 {
-                    tag = new Tag { Name = tagName.ToLower() };
+                    tag = new Tag { Name = tagName };
                     await _unitOfWork.Tags.AddAsync(tag);
                 }
 
@@ -154,8 +162,7 @@ public class WorkoutService : IWorkoutService
             var owner = await _unitOfWork.Users.GetByIdAsync(workout.UserId);
             if (owner != null && owner.IsPrivate)
             {
-                var allFollows = await _unitOfWork.Follows.GetAllAsync();
-                var isAcceptedFollower = allFollows.Any(f =>
+                var isAcceptedFollower = await _unitOfWork.Follows.AnyAsync(f =>
                 f.FollowerId == currentUserId && f.FollowingId == workout.UserId && f.IsAccepted);
 
                 if (!isAcceptedFollower)
@@ -179,8 +186,9 @@ public class WorkoutService : IWorkoutService
         : await _unitOfWork.Workouts.GetFeedForUserAsync(userId, page, pageSize);
 
         var results = new List<WorkoutResponseDto>();
-        var savedList = await _unitOfWork.SavedWorkouts.GetAllAsync();
-        var mySavedIds = savedList.Where(s => s.UserId == userId).Select(s => s.WorkoutId).ToHashSet();
+        var workoutIds = workouts.Select(w => w.Id).ToList();
+        var mySavedIds = (await _unitOfWork.SavedWorkouts.FindAsync(s => s.UserId == userId && workoutIds.Contains(s.WorkoutId)))
+            .Select(s => s.WorkoutId).ToHashSet();
         foreach (var workout in workouts)
         {
             var dto = _mapper.Map<WorkoutResponseDto>(workout);
@@ -208,7 +216,9 @@ public class WorkoutService : IWorkoutService
     public async Task<IEnumerable<WorkoutResponseDto>> GetByTagAsync(string tagName, string? requestingUserId)
     {
         var workouts = await _unitOfWork.Workouts.GetByTagNameAsync(tagName);
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
+        var allFollows = requestingUserId == null
+            ? new List<Follow>()
+            : await _unitOfWork.Follows.FindAsync(f => f.FollowerId == requestingUserId && f.IsAccepted);
 
         var results = new List<WorkoutResponseDto>();
         foreach (var workout in workouts)
@@ -231,7 +241,9 @@ public class WorkoutService : IWorkoutService
     public async Task<IEnumerable<WorkoutResponseDto>> GetByTypeAsync(WorkoutType type, string? requestingUserId)
     {
         var workouts = await _unitOfWork.Workouts.GetByTypeAsync(type);
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
+        var allFollows = requestingUserId == null
+            ? new List<Follow>()
+            : await _unitOfWork.Follows.FindAsync(f => f.FollowerId == requestingUserId && f.IsAccepted);
 
         var results = new List<WorkoutResponseDto>();
         foreach (var workout in workouts)
@@ -416,12 +428,13 @@ public class WorkoutService : IWorkoutService
             throw new NotFoundException("User", userId);
 
         bool isOwnProfile = requestingUserId == userId;
+        if (!isOwnProfile && requestingUserId != null && await _blockService.IsBlockedAsync(requestingUserId, userId))
+            return Enumerable.Empty<WorkoutResponseDto>();
 
         if (targetUser.IsPrivate && !isOwnProfile)
         {
-            var allFollows = await _unitOfWork.Follows.GetAllAsync();
             var isAcceptedFollower = requestingUserId != null &&
-            allFollows.Any(f => f.FollowerId == requestingUserId && f.FollowingId == userId && f.IsAccepted);
+            await _unitOfWork.Follows.AnyAsync(f => f.FollowerId == requestingUserId && f.FollowingId == userId && f.IsAccepted);
 
             if (!isAcceptedFollower)
                 return Enumerable.Empty<WorkoutResponseDto>();

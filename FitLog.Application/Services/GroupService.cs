@@ -140,11 +140,13 @@ public class GroupService : IGroupService
 
     public async Task LeaveAsync(string groupId, string userId)
     {
-        var members = await _unitOfWork.GroupMembers.GetAllAsync();
-        var membership = members.FirstOrDefault(m => m.GroupId == groupId && m.UserId == userId);
-
+        var membership = await _unitOfWork.GroupMembers.FirstOrDefaultAsync(m => m.GroupId == groupId && m.UserId == userId);
         if (membership == null)
             throw new NotFoundException("Bu grupta üyeliğiniz bulunamadı.");
+
+        var group = await _unitOfWork.Groups.GetByIdAsync(groupId);
+        if (group != null && group.CreatedByUserId == userId)
+            throw new ValidationException("Grup kurucusu gruptan ayrılamaz. Grubu silebilirsiniz.");
 
         _unitOfWork.GroupMembers.Delete(membership);
         await _unitOfWork.SaveChangesAsync();
@@ -165,8 +167,10 @@ public class GroupService : IGroupService
 
     public async Task<IEnumerable<GroupResponseDto>> SearchGroupsAsync(string query)
     {
-        var allGroups = await _unitOfWork.Groups.GetAllAsync();
-        var filtered = allGroups.Where(g => g.Name.Contains(query, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(query))
+            return Enumerable.Empty<GroupResponseDto>();
+        var term = query.Trim();
+        var filtered = (await _unitOfWork.Groups.FindAsync(g => g.Name.Contains(term))).Take(50);
 
         var result = new List<GroupResponseDto>();
         foreach (var group in filtered)
@@ -199,8 +203,7 @@ public class GroupService : IGroupService
         if (group == null)
             throw new NotFoundException("Group", groupId);
 
-        var allMembers = await _unitOfWork.GroupMembers.GetAllAsync();
-        var requesterMembership = allMembers.FirstOrDefault(m => m.GroupId == groupId && m.UserId == requesterId);
+        var requesterMembership = await _unitOfWork.GroupMembers.FirstOrDefaultAsync(m => m.GroupId == groupId && m.UserId == requesterId);
 
         if (requesterMembership == null || requesterMembership.Role != GroupRole.Admin)
             throw new UnauthorizedActionException("Bu işlemi yapma yetkiniz yok.");
@@ -211,7 +214,7 @@ public class GroupService : IGroupService
         if (targetUserId == group.CreatedByUserId)
             throw new UnauthorizedActionException("Grup kurucusu gruptan çıkarılamaz.");
 
-        var targetMembership = allMembers.FirstOrDefault(m => m.GroupId == groupId && m.UserId == targetUserId);
+        var targetMembership = await _unitOfWork.GroupMembers.FirstOrDefaultAsync(m => m.GroupId == groupId && m.UserId == targetUserId);
         if (targetMembership == null)
             throw new NotFoundException("Bu kullanıcının grup üyeliği bulunamadı.");
 

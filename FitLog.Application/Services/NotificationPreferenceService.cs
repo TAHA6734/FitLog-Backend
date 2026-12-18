@@ -53,8 +53,7 @@ public class NotificationPreferenceService : INotificationPreferenceService
 
     private async Task<NotificationPreference> GetOrCreatePreferenceAsync(string userId)
     {
-        var allPrefs = await _unitOfWork.NotificationPreferences.GetAllAsync();
-        var existing = allPrefs.FirstOrDefault(p => p.UserId == userId);
+        var existing = await _unitOfWork.NotificationPreferences.FirstOrDefaultAsync(p => p.UserId == userId);
 
         if (existing != null)
             return existing;

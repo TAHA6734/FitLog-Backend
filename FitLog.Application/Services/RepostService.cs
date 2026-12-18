@@ -12,9 +12,11 @@ public class RepostService : IRepostService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
+    private readonly IBlockService _blockService;
 
-    public RepostService(IUnitOfWork unitOfWork, IMapper mapper)
+    public RepostService(IUnitOfWork unitOfWork, IMapper mapper, IBlockService blockService)
     {
+        _blockService = blockService;
         _unitOfWork = unitOfWork;
         _mapper = mapper;
     }
@@ -29,8 +31,10 @@ public class RepostService : IRepostService
         if (user == null)
             throw new NotFoundException("User", userId);
 
-        var allReposts = await _unitOfWork.Reposts.GetAllAsync();
-        var alreadyReposted = allReposts.Any(r => r.UserId == userId && r.WorkoutId == workoutId);
+        // Gizli hesabın antrenmanı paylaşılırsa, takipçi olmayanlara sızmış olur
+        await WorkoutAccess.EnsureCanViewAsync(_unitOfWork, _blockService, workout.UserId, userId);
+
+        var alreadyReposted = await _unitOfWork.Reposts.AnyAsync(r => r.UserId == userId && r.WorkoutId == workoutId);
         if (alreadyReposted)
             throw new ValidationException("Bu antrenmanı zaten paylaştınız.");
 
@@ -69,10 +73,14 @@ public class RepostService : IRepostService
         await _unitOfWork.SaveChangesAsync();
     }
 
-    public async Task<IEnumerable<RepostResponseDto>> GetUserRepostsAsync(string userId)
+    public async Task<IEnumerable<RepostResponseDto>> GetUserRepostsAsync(string userId, string? viewerId = null)
     {
-        var allReposts = await _unitOfWork.Reposts.GetAllAsync();
-        var userReposts = allReposts.Where(r => r.UserId == userId);
+        viewerId ??= userId;
+
+        // Profil sahibinin kendisi gizliyse / engelleme varsa paylaşımları da görünmez
+        if (!await WorkoutAccess.CanViewAsync(_unitOfWork, _blockService, userId, viewerId))
+            return Enumerable.Empty<RepostResponseDto>();
+        var userReposts = await _unitOfWork.Reposts.FindAsync(r => r.UserId == userId);
 
         var result = new List<RepostResponseDto>();
         foreach (var repost in userReposts)
@@ -80,7 +88,8 @@ public class RepostService : IRepostService
             var workout = await _unitOfWork.Workouts.GetWithDetailsAsync(repost.WorkoutId);
             var user = await _unitOfWork.Users.GetByIdAsync(repost.UserId);
 
-            if (workout != null && user != null)
+            if (workout != null && user != null
+                && await WorkoutAccess.CanViewAsync(_unitOfWork, _blockService, workout.UserId, viewerId))
             {
                 result.Add(new RepostResponseDto
                 {
@@ -101,8 +110,8 @@ public class RepostService : IRepostService
     public async Task<IEnumerable<RepostResponseDto>> GetFeedRepostsAsync(string userId)
     {
         var followingIds = await _unitOfWork.Follows.GetFollowingIdsAsync(userId);
-        var allReposts = await _unitOfWork.Reposts.GetAllAsync();
-        var relevantReposts = allReposts.Where(r => followingIds.Contains(r.UserId));
+        var followingIdList = followingIds.ToList();
+        var relevantReposts = await _unitOfWork.Reposts.FindAsync(r => followingIdList.Contains(r.UserId));
 
         var result = new List<RepostResponseDto>();
         foreach (var repost in relevantReposts)
@@ -110,7 +119,8 @@ public class RepostService : IRepostService
             var workout = await _unitOfWork.Workouts.GetWithDetailsAsync(repost.WorkoutId);
             var user = await _unitOfWork.Users.GetByIdAsync(repost.UserId);
 
-            if (workout != null && user != null)
+            if (workout != null && user != null
+                && await WorkoutAccess.CanViewAsync(_unitOfWork, _blockService, workout.UserId, userId))
             {
                 result.Add(new RepostResponseDto
                 {

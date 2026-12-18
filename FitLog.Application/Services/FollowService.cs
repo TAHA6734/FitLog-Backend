@@ -10,9 +10,11 @@ public class FollowService : IFollowService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly INotificationService _notificationService;
+    private readonly IBlockService _blockService;
 
-    public FollowService(IUnitOfWork unitOfWork, INotificationService notificationService)
+    public FollowService(IUnitOfWork unitOfWork, INotificationService notificationService, IBlockService blockService)
     {
+        _blockService = blockService;
         _unitOfWork = unitOfWork;
         _notificationService = notificationService;
     }
@@ -22,8 +24,10 @@ public class FollowService : IFollowService
         if (followerId == followingId)
             throw new ValidationException("Kendinizi takip edemezsiniz.");
 
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
-        var existing = allFollows.FirstOrDefault(f => f.FollowerId == followerId && f.FollowingId == followingId);
+        if (await _blockService.IsBlockedAsync(followerId, followingId))
+            throw new UnauthorizedActionException("Bu kullanıcıyı takip edemezsiniz.");
+
+        var existing = await _unitOfWork.Follows.FirstOrDefaultAsync(f => f.FollowerId == followerId && f.FollowingId == followingId);
         if (existing != null)
             throw new DuplicateFollowException();
 
@@ -57,9 +61,7 @@ public class FollowService : IFollowService
 
     public async Task UnfollowUserAsync(string followerId, string followingId)
     {
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var follow = follows.FirstOrDefault(f => f.FollowerId == followerId && f.FollowingId == followingId);
-
+        var follow = await _unitOfWork.Follows.FirstOrDefaultAsync(f => f.FollowerId == followerId && f.FollowingId == followingId);
         if (follow == null)
             throw new NotFoundException("Takip ilişkisi bulunamadı.");
 
@@ -69,15 +71,12 @@ public class FollowService : IFollowService
 
     public async Task<bool> IsFollowingAsync(string followerId, string followingId)
     {
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        return follows.Any(f => f.FollowerId == followerId && f.FollowingId == followingId && f.IsAccepted);
+        return await _unitOfWork.Follows.AnyAsync(f => f.FollowerId == followerId && f.FollowingId == followingId && f.IsAccepted);
     }
 
     public async Task<string> GetFollowStatusAsync(string followerId, string followingId)
     {
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var follow = follows.FirstOrDefault(f => f.FollowerId == followerId && f.FollowingId == followingId);
-
+        var follow = await _unitOfWork.Follows.FirstOrDefaultAsync(f => f.FollowerId == followerId && f.FollowingId == followingId);
         if (follow == null) return "none";
         return follow.IsAccepted ? "accepted" : "pending";
     }
@@ -85,8 +84,7 @@ public class FollowService : IFollowService
 
     public async Task AcceptFollowRequestAsync(string ownerId, string requesterId)
     {
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var follow = follows.FirstOrDefault(f => f.FollowerId == requesterId && f.FollowingId == ownerId && !f.IsAccepted);
+        var follow = await _unitOfWork.Follows.FirstOrDefaultAsync(f => f.FollowerId == requesterId && f.FollowingId == ownerId && !f.IsAccepted);
 
         if (follow == null)
             throw new NotFoundException("Takip isteği bulunamadı.");
@@ -102,8 +100,7 @@ public class FollowService : IFollowService
 
     public async Task RejectFollowRequestAsync(string ownerId, string requesterId)
     {
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var follow = follows.FirstOrDefault(f => f.FollowerId == requesterId && f.FollowingId == ownerId && !f.IsAccepted);
+        var follow = await _unitOfWork.Follows.FirstOrDefaultAsync(f => f.FollowerId == requesterId && f.FollowingId == ownerId && !f.IsAccepted);
 
         if (follow == null)
             throw new NotFoundException("Takip isteği bulunamadı.");
@@ -117,8 +114,7 @@ public class FollowService : IFollowService
     public async Task<IEnumerable<FollowUserDto>> GetPendingRequestsAsync(string userId)
 
     {
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var pending = follows.Where(f => f.FollowingId == userId && !f.IsAccepted);
+        var pending = await _unitOfWork.Follows.FindAsync(f => f.FollowingId == userId && !f.IsAccepted);
 
         var result = new List<FollowUserDto>();
         foreach (var f in pending)
@@ -142,8 +138,7 @@ public class FollowService : IFollowService
     {
         await CheckListVisibilityAsync(targetUserId, requestingUserId);
 
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var followers = follows.Where(f => f.FollowingId == targetUserId && f.IsAccepted);
+        var followers = await _unitOfWork.Follows.FindAsync(f => f.FollowingId == targetUserId && f.IsAccepted);
 
         var result = new List<FollowUserDto>();
         foreach (var f in followers)
@@ -171,8 +166,7 @@ public class FollowService : IFollowService
     {
         await CheckListVisibilityAsync(targetUserId, requestingUserId);
 
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var following = follows.Where(f => f.FollowerId == targetUserId && f.IsAccepted);
+        var following = await _unitOfWork.Follows.FindAsync(f => f.FollowerId == targetUserId && f.IsAccepted);
 
         var result = new List<FollowUserDto>();
         foreach (var f in following)
@@ -203,6 +197,8 @@ public class FollowService : IFollowService
             throw new NotFoundException("User", targetUserId);
 
         bool isOwnList = requestingUserId == targetUserId;
+        if (!isOwnList && requestingUserId != null && await _blockService.IsBlockedAsync(requestingUserId, targetUserId))
+            throw new UnauthorizedActionException("Bu listeyi görüntüleyemezsiniz.");
 
         if (targetUser.IsPrivate && !isOwnList)
         {
@@ -214,8 +210,7 @@ public class FollowService : IFollowService
 
     public async Task RemoveFollowerAsync(string ownerId, string followerId)
     {
-        var follows = await _unitOfWork.Follows.GetAllAsync();
-        var follow = follows.FirstOrDefault(f => f.FollowerId == followerId && f.FollowingId == ownerId);
+        var follow = await _unitOfWork.Follows.FirstOrDefaultAsync(f => f.FollowerId == followerId && f.FollowingId == ownerId);
 
         if (follow == null)
             throw new NotFoundException("Takip ilişkisi bulunamadı.");

@@ -21,9 +21,7 @@ public class ActivityService : IActivityService
 
     public async Task<IEnumerable<WorkoutResponseDto>> GetLikedWorkoutsAsync(string userId)
     {
-        var allLikes = await _unitOfWork.Likes.GetAllAsync();
-        var myLikedWorkoutIds = allLikes
-        .Where(l => l.UserId == userId)
+        var myLikedWorkoutIds = (await _unitOfWork.Likes.FindAsync(l => l.UserId == userId))
         .OrderByDescending(l => l.CreatedAt)
         .Select(l => l.WorkoutId)
         .Distinct()
@@ -49,9 +47,7 @@ public class ActivityService : IActivityService
 
     public async Task<IEnumerable<WorkoutResponseDto>> GetCommentedWorkoutsAsync(string userId)
     {
-        var allComments = await _unitOfWork.Comments.GetAllAsync();
-        var myCommentedWorkoutIds = allComments
-        .Where(c => c.UserId == userId)
+        var myCommentedWorkoutIds = (await _unitOfWork.Comments.FindAsync(c => c.UserId == userId))
         .GroupBy(c => c.WorkoutId)
         .Select(g => new { WorkoutId = g.Key, LastCommentAt = g.Max(c => c.CreatedAt) })
         .OrderByDescending(g => g.LastCommentAt)
@@ -77,16 +73,14 @@ public class ActivityService : IActivityService
     }
     public async Task<IEnumerable<WorkoutResponseDto>> GetCommentedWorkoutsForProfileAsync(string targetUserId, string requestingUserId)
     {
-        var allComments = await _unitOfWork.Comments.GetAllAsync();
-        var commentedWorkoutIds = allComments
-        .Where(c => c.UserId == targetUserId)
+        var commentedWorkoutIds = (await _unitOfWork.Comments.FindAsync(c => c.UserId == targetUserId))
         .GroupBy(c => c.WorkoutId)
         .Select(g => new { WorkoutId = g.Key, LastCommentAt = g.Max(c => c.CreatedAt) })
         .OrderByDescending(g => g.LastCommentAt)
         .Select(g => g.WorkoutId)
         .ToList();
 
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
+        var allFollows = await _unitOfWork.Follows.FindAsync(f => f.FollowerId == requestingUserId && f.IsAccepted);
         var mySavedIds = await GetMySavedIdsAsync(requestingUserId);
 
         var results = new List<WorkoutResponseDto>();
@@ -132,8 +126,8 @@ public class ActivityService : IActivityService
 
     private async Task<HashSet<string>> GetMySavedIdsAsync(string userId)
     {
-        var allSaved = await _unitOfWork.SavedWorkouts.GetAllAsync();
-        return allSaved.Where(s => s.UserId == userId).Select(s => s.WorkoutId).ToHashSet();
+        var mySaved = await _unitOfWork.SavedWorkouts.FindAsync(s => s.UserId == userId);
+        return mySaved.Select(s => s.WorkoutId).ToHashSet();
     }
 }
 

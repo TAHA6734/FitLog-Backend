@@ -27,8 +27,7 @@ public class WorkoutTemplateService : IWorkoutTemplateService
         var effectivelyPremium = user.IsPremium && (user.PremiumExpiresAt == null || user.PremiumExpiresAt > DateTime.UtcNow);
         if (!effectivelyPremium)
         {
-            var allTemplates = await _unitOfWork.WorkoutTemplates.GetAllAsync();
-            var myTemplateCount = allTemplates.Count(t => t.UserId == userId);
+            var myTemplateCount = await _unitOfWork.WorkoutTemplates.CountAsync(t => t.UserId == userId);
             if (myTemplateCount >= 3)
                 throw new ValidationException("Ücretsiz hesaplar en fazla 3 şablon kaydedebilir. Sınırsız şablon için FitLog Pro'ya geç.");
         }
@@ -59,8 +58,7 @@ public class WorkoutTemplateService : IWorkoutTemplateService
 
     public async Task<IEnumerable<WorkoutTemplateResponseDto>> GetUserTemplatesAsync(string userId)
     {
-        var allTemplates = await _unitOfWork.WorkoutTemplates.GetAllAsync();
-        var userTemplates = allTemplates.Where(t => t.UserId == userId);
+        var userTemplates = await _unitOfWork.WorkoutTemplates.FindAsync(t => t.UserId == userId);
 
         return userTemplates.Select(MapToDto);
     }

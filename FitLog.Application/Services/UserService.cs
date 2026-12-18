@@ -62,9 +62,8 @@ public class UserService : IUserService
         var dto = _mapper.Map<UserProfileDto>(user);
         dto.StatsVisibility = user.StatsVisibility.ToString();
 
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
-        dto.FollowerCount = allFollows.Count(f => f.FollowingId == userId && f.IsAccepted);
-        dto.FollowingCount = allFollows.Count(f => f.FollowerId == userId && f.IsAccepted);
+        dto.FollowerCount = await _unitOfWork.Follows.CountAsync(f => f.FollowingId == userId && f.IsAccepted);
+        dto.FollowingCount = await _unitOfWork.Follows.CountAsync(f => f.FollowerId == userId && f.IsAccepted);
 
         var userWorkouts = await _unitOfWork.Workouts.GetByUserIdAsync(userId);
         dto.TotalWorkouts = userWorkouts.Count();
@@ -75,7 +74,7 @@ public class UserService : IUserService
         bool isAcceptedFollower = false;
         if (requestingUserId != null && !isOwnProfile)
         {
-            var follow = allFollows.FirstOrDefault(f => f.FollowerId == requestingUserId && f.FollowingId == userId);
+            var follow = await _unitOfWork.Follows.FirstOrDefaultAsync(f => f.FollowerId == requestingUserId && f.FollowingId == userId);
 
             dto.FollowStatus = follow == null ? "none" : (follow.IsAccepted ? "accepted" : "pending");
             isAcceptedFollower = follow?.IsAccepted == true;
@@ -306,14 +305,17 @@ public class UserService : IUserService
 
         var myTypes = ParsePreferredTypes(currentUser.PreferredWorkoutTypes);
 
-        var allUsers = await _unitOfWork.Users.GetAllAsync();
-        var followingIds = await _unitOfWork.Follows.GetFollowingIdsAsync(userId);
+        if (string.IsNullOrWhiteSpace(currentUser.City) || !myTypes.Any())
+            return Enumerable.Empty<WorkoutPartnerDto>();
 
-        var candidates = allUsers.Where(u =>
-        u.Id != userId &&
-        !followingIds.Contains(u.Id) &&
-        !string.IsNullOrEmpty(u.City) &&
-        u.City.Equals(currentUser.City, StringComparison.OrdinalIgnoreCase));
+        var city = currentUser.City;
+        // Bekleyen istekler dahil: zaten takip edilen / istek gönderilen kişiler önerilmez
+        var followingIds = (await _unitOfWork.Follows.FindAsync(f => f.FollowerId == userId))
+            .Select(f => f.FollowingId).ToHashSet();
+        var blockedIds = (await _unitOfWork.BlockedUsers.FindAsync(b => b.BlockerId == userId || b.BlockedId == userId))
+            .Select(b => b.BlockerId == userId ? b.BlockedId : b.BlockerId).ToHashSet();
+        var sameCityUsers = await _unitOfWork.Users.FindAsync(u => u.Id != userId && u.City == city);
+        var candidates = sameCityUsers.Where(u => !followingIds.Contains(u.Id) && !blockedIds.Contains(u.Id));
 
         var results = new List<WorkoutPartnerDto>();
 
@@ -344,7 +346,8 @@ public class UserService : IUserService
             return new List<int>();
 
         return typesString.Split(',', StringSplitOptions.RemoveEmptyEntries)
-        .Select(int.Parse)
+        .Select(t => int.TryParse(t, out var v) ? v : -1)
+        .Where(v => v >= 0)
         .ToList();
     }
     private async Task EnsurePremiumStatusAsync(User user)
@@ -370,16 +373,23 @@ public class UserService : IUserService
 
     public async Task<IEnumerable<UserProfileDto>> SearchUsersAsync(string query)
     {
-        var users = await _unitOfWork.Users.GetAllAsync();
-        var filtered = users.Where(u=>u.Username.Contains(query,StringComparison.OrdinalIgnoreCase)).ToList();
+        if (string.IsNullOrWhiteSpace(query))
+            return Enumerable.Empty<UserProfileDto>();
 
-        var allFollows = await _unitOfWork.Follows.GetAllAsync();
+        var term = query.Trim();
+        var filtered = (await _unitOfWork.Users.FindAsync(u => u.Username.Contains(term)))
+            .OrderBy(u => u.Username.Length)
+            .Take(30)
+            .ToList();
         var results = _mapper.Map<List<UserProfileDto>>(filtered);
-
-        for(int i = 0;i< filtered.Count; i++)
+        for (int i = 0; i < filtered.Count; i++)
         {
-            results[i].FollowerCount = allFollows.Count(f => f.FollowingId == filtered[i].Id && f.IsAccepted);
-            results[i].FollowingCount = allFollows.Count(f => f.FollowerId == filtered[i].Id && f.IsAccepted);
+            var id = filtered[i].Id;
+            results[i].FollowerCount = await _unitOfWork.Follows.CountAsync(f => f.FollowingId == id && f.IsAccepted);
+            results[i].FollowingCount = await _unitOfWork.Follows.CountAsync(f => f.FollowerId == id && f.IsAccepted);
+            // Gizli hesapların biyografisi aramada da gizli kalsın
+            if (filtered[i].IsPrivate)
+                results[i].Bio = null;
         }
         return results;
     }
@@ -416,13 +426,20 @@ public class UserService : IUserService
 
         if (dto.Bio != null)
         {
-            user.Bio = dto.Bio;
+            user.Bio = dto.Bio.Trim();
         }
 
         if (dto.City != null)
         {
             user.City = dto.City;
         }
+
+        if (dto.ProfilePhoto != null && !dto.ProfilePhoto.ContentType.StartsWith("image/"))
+            throw new ValidationException("Profil fotoğrafı bir görsel olmalı.");
+        if (dto.CoverPhoto != null && !dto.CoverPhoto.ContentType.StartsWith("image/"))
+            throw new ValidationException("Kapak fotoğrafı bir görsel olmalı.");
+        if ((dto.ProfilePhoto?.Length ?? 0) > 10 * 1024 * 1024 || (dto.CoverPhoto?.Length ?? 0) > 10 * 1024 * 1024)
+            throw new ValidationException("Fotoğraf boyutu 10MB'ı geçemez.");
 
         if (dto.ProfilePhoto != null)
         {
@@ -490,12 +507,16 @@ public class UserService : IUserService
         var user = await _unitOfWork.Users.GetByIdAsync(userId);
         if (user == null)
             throw new NotFoundException("User", userId);
-
+        await EnsurePremiumStatusAsync(user);
         if (!user.IsPremium)
             throw new UnauthorizedActionException("Bu özellik sadece Premium üyeler için geçerlidir.");
 
         if (!ValidCoverThemes.Contains(theme))
             throw new ValidationException("Geçersiz kapak teması.");
+
+        // Önceki kapak fotoğrafı Cloudinary'de kalmasın
+        if (!string.IsNullOrEmpty(user.CoverPhotoUrl) && !user.CoverPhotoUrl.StartsWith("gradient:"))
+            _fileService.DeleteFile(user.CoverPhotoUrl);
 
         user.CoverPhotoUrl = $"gradient:{theme}";
         _unitOfWork.Users.Update(user);
