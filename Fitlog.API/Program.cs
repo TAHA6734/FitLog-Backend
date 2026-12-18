@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.OpenApi;
 using System.Text;
 using System.Threading.RateLimiting;
+using System.Globalization;
+using Microsoft.AspNetCore.Localization;
 
 var builder = WebApplication.CreateBuilder(args);
 // CORS: sadece yapılandırmada izin verilen frontend adresleri (Cors:AllowedOrigins)
@@ -143,6 +145,14 @@ builder.Services.AddSingleton<FitLog.Application.Interfaces.ILeaderboardCache, F
 builder.Services.AddHostedService<FitLog.API.Services.LeaderboardRefreshWorker>();
 
 var app = builder.Build();
+// Ondalık sayılar (5.3) her bilgisayarda aynı okunsun: bölge ayarından bağımsız sabit kültür
+var invariantCulture = CultureInfo.InvariantCulture;
+app.UseRequestLocalization(new RequestLocalizationOptions
+{
+    DefaultRequestCulture = new RequestCulture(invariantCulture),
+    SupportedCultures = new List<CultureInfo> { invariantCulture },
+    SupportedUICultures = new List<CultureInfo> { invariantCulture }
+});
 
 
 if (app.Environment.IsDevelopment())
